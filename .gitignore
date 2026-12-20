@@ -1,0 +1,19 @@
+# Qt Creator 本地设置
+.qtcreator/
+CMakeLists.txt.user*
+*.autosave
+
+# CMake 编译输出
+build/
+build-*/
+cmake-build-*/
+
+# 编译程序
+*.exe
+*.dll
+*.o
+*.obj
+*.pdb
+
+# Obsidian 软件配置
+.obsidian/
