@@ -4,11 +4,24 @@
 #include <QPointF>
 #include <QPixmap>
 #include <QWidget>
+#include <QVector>
 
 class QEvent;
 class QMouseEvent;
 class QPaintEvent;
 class QPainter;
+
+enum class PlantKind {
+    Sunflower = 0,
+    Peashooter = 1,
+    Wallnut = 2
+};
+
+struct PlantState {
+    PlantKind kind;
+    int row;
+    int col;
+};
 
 class GameWidget : public QWidget
 {
@@ -36,6 +49,18 @@ private:
     QPixmap m_shop;
     QPixmap m_cards[3];
     int m_sun = 150;
+
+    QRectF cardRect(int index) const;
+    int cardAt(const QPointF &position) const;
+
+    int m_selectedCard = -1;
+
+    void drawPlants(QPainter &painter);
+    QPointF cellCenter(int row, int col) const;
+    bool hasPlantAt(int row, int col) const;
+
+    QPixmap m_plantSprites[3];
+    QVector<PlantState> m_plants;
 };
 
 

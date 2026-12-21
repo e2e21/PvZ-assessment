@@ -5,5 +5,8 @@
         <file alias="card_sunflower.png">assets/card_sunflower.png</file>
         <file alias="card_peashooter.png">assets/card_peashooter.png</file>
         <file alias="card_wallnut.png">assets/card_wallnut.png</file>
+        <file alias="plant_sunflower.gif">assets/plant_sunflower.gif</file>
+        <file alias="plant_peashooter.gif">assets/plant_peashooter.gif</file>
+        <file alias="plant_wallnut.gif">assets/plant_wallnut.gif</file>
     </qresource>
 </RCC>
