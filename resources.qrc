@@ -1,0 +1,9 @@
+<RCC>
+    <qresource prefix="/assets">
+        <file alias="game_background.png">assets/game_background.png</file>
+        <file alias="plant_shop.png">assets/plant_shop.png</file>
+        <file alias="card_sunflower.png">assets/card_sunflower.png</file>
+        <file alias="card_peashooter.png">assets/card_peashooter.png</file>
+        <file alias="card_wallnut.png">assets/card_wallnut.png</file>
+    </qresource>
+</RCC>
