@@ -14,11 +14,23 @@ class QPaintEvent;
 class QPainter;
 class QTimer;
 
+enum class GameState {
+    Waiting,   // 等待界面
+    Starting,  // 播放开场字幕
+    Playing    // 正式游戏
+};
+
 // 植物种类编号与卡片槽位一一对应：0 / 1 / 2
 enum class PlantKind {
     Sunflower = 0,
     Peashooter = 1,
     Wallnut = 2
+};
+
+enum class ZombieMode {
+    Walking,  // 行走
+    Hit,      // 被打中
+    Dying     // 被打死
 };
 
 struct SunToken {
@@ -33,7 +45,16 @@ struct ZombieState {
     double hp = 120.0;
     double maxHp = 120.0;
     double speed = 22.0;
+
+    ZombieMode mode = ZombieMode::Walking;
+    double stateTimer = 0.0;
+
     QMovie *movie = nullptr;
+};
+
+struct HitEffect {
+    QPointF pos;
+    double life = 0.16;
 };
 
 struct PeaState {
@@ -83,6 +104,7 @@ private:
     void drawPlants(QPainter &painter);
     void drawSuns(QPainter &painter);
     void drawZombies(QPainter &painter);
+    void drawHitEffects(QPainter &painter);
 
     // 图像资源
     QPixmap m_background;
@@ -119,19 +141,46 @@ private:
 
     QMovie *createPlantMovie(PlantKind kind);
 
+    // 僵尸系统
     bool updateZombies(double dt);
     void spawnZombie();
-    QMovie *createZombieMovie();
+
+    QMovie *createZombieMovie(const QString &path, bool repeat);
+    void setZombieMovie(ZombieState &zombie,
+                        const QString &path,
+                        bool repeat);
+
+    void startZombieHit(ZombieState &zombie);
+    void startZombieDeath(ZombieState &zombie);
+    void damageZombie(int index, int damage, const QPointF &hitPos);
+
     QVector<ZombieState> m_zombies;
     QPixmap m_zombieWalkFallback;
     double m_zombieSpawnTimer = 2.0;
 
+    // 豌豆与命中特效
     void drawPeas(QPainter &painter);
     void updatePeas(double dt);
     void spawnPea(const PlantState &plant);
     bool hasZombieAhead(const PlantState &plant) const;
+    void updateHitEffects(double dt);
+
     QPixmap m_peaSprite;
+    QPixmap m_peaHitSprite;
     QVector<PeaState> m_peas;
+    QVector<HitEffect> m_hitEffects;
+
+    QRectF startButtonRect() const;
+    void drawWaitingScreen(QPainter &painter);
+    void drawIntroCaption(QPainter &painter);
+
+    // 开场界面状态与素材。
+    GameState m_gameState = GameState::Waiting;
+    double m_introTimer = 0.0;
+
+    QPixmap m_waitBackground;
+    QPixmap m_startButton;
+    QPixmap m_introCaptions[3];
 };
 
 #endif // GAMEWIDGET_H

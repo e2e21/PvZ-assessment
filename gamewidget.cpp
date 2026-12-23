@@ -20,6 +20,19 @@ namespace {
 constexpr int kWindowWidth = 960;
 constexpr int kWindowHeight = 720;
 
+/* ---------------- 开场界面 ---------------- */
+
+constexpr double kIntroCaptionDuration = 0.65;
+constexpr int kIntroCaptionCount = 3;
+
+constexpr double kStartButtonX = 380.0;
+constexpr double kStartButtonY = 632.0;
+constexpr double kStartButtonWidth = 200.0;
+constexpr double kStartButtonHeight = 64.0;
+
+constexpr double kCaptionMaxWidth = 360.0;
+constexpr double kCaptionMaxHeight = 180.0;
+
 // 与 assets/game_background.png 中 5×9 草坪对应的隐形命中区域。
 constexpr int kBoardX = 50;
 constexpr int kBoardY = 80;
@@ -63,14 +76,6 @@ constexpr double kSunClickRadius = 38.0;
 constexpr double kSunflowerFirstDelay = 3.0;
 constexpr double kSunflowerProduceInterval = 8.5;
 
-/* ---------------- 僵尸系统 ---------------- */
-
-constexpr double kZombieSpawnInterval = 8.0;
-constexpr double kZombieSpeed = 22.0;
-constexpr int kZombieHp = 120;
-constexpr double kZombieScale = 1;
-constexpr double kZombieRemoveMargin = 80.0;
-
 /* ---------------- 豌豆射手系统 ---------------- */
 
 constexpr double kPeashooterFireInterval = 1.35;
@@ -78,6 +83,24 @@ constexpr double kPeaSpeed = 360.0;
 constexpr int kPeaDamage = 20;
 constexpr double kPeaDrawSize = 28.0;
 constexpr double kPeaRemoveMargin = 80.0;
+
+/* ---------------- 僵尸与命中 ---------------- */
+
+constexpr double kZombieSpawnInterval = 8.0;
+constexpr double kZombieSpeed = 22.0;
+constexpr int kZombieHp = 120;
+constexpr double kZombieScale = 1.0;
+constexpr double kZombieRemoveMargin = 80.0;
+
+constexpr double kZombieHitHalfWidth = 22.0;
+constexpr double kPeaHitRadius = 8.0;
+
+constexpr double kZombieHitDuration = 0.45;
+constexpr double kZombieDeathDuration = 0.80;
+
+constexpr double kPeaHitEffectLife = 0.16;
+constexpr double kPeaHitEffectSize = 42.0;
+
 } // namespace
 
 GameWidget::GameWidget(QWidget *parent)
@@ -87,6 +110,19 @@ GameWidget::GameWidget(QWidget *parent)
     setFixedSize(kWindowWidth, kWindowHeight);
     setMouseTracking(true);
     setFocusPolicy(Qt::StrongFocus);
+
+    // 加载开场界面素材。
+    m_waitBackground.load(
+        QStringLiteral(":/assets/waiting_background.png"));
+    m_startButton.load(
+        QStringLiteral(":/assets/start_button.png"));
+
+    m_introCaptions[0].load(
+        QStringLiteral(":/assets/intro_hao.png"));
+    m_introCaptions[1].load(
+        QStringLiteral(":/assets/intro_ready.png"));
+    m_introCaptions[2].load(
+        QStringLiteral(":/assets/intro_go.png"));
 
     // 2. 加载场景与界面素材
     m_background.load(QStringLiteral(":/assets/game_background.png"));
@@ -126,6 +162,8 @@ GameWidget::GameWidget(QWidget *parent)
     // 僵尸 GIF 的静态兜底帧，正常动画由每只僵尸自己的 QMovie 播放。
     m_zombieWalkFallback.load(
         QStringLiteral(":/assets/zombie_normal_walk.gif"));
+    m_peaHitSprite.load(
+        QStringLiteral(":/assets/pea_hit.gif"));
 
 }
 
@@ -136,7 +174,12 @@ void GameWidget::paintEvent(QPaintEvent *event)
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
 
-    // 绘制顺序就是图层顺序：
+    // 等待和字幕播放期间，只绘制开场界面。
+    if (m_gameState == GameState::Waiting) {
+        drawWaitingScreen(painter);
+        return;
+    }
+
     // 背景 → 悬停格 → 选中格 → 植物 → 阳光 → 顶部栏。
 
     // 1. 绘制草坪背景；资源缺失时使用纯色网格兜底。
@@ -185,16 +228,27 @@ void GameWidget::paintEvent(QPaintEvent *event)
 
     drawPlants(painter);
     drawPeas(painter);
-
     drawZombies(painter);
-
+    drawHitEffects(painter);
     drawSuns(painter);
-
     drawTopBar(painter);
+
+    // 4. Starting 阶段在草地背景和商店栏上叠加字幕。
+    if (m_gameState == GameState::Starting)
+        drawIntroCaption(painter);
 }
 
 void GameWidget::mouseMoveEvent(QMouseEvent *event)
 {
+    if (m_gameState != GameState::Playing) {
+        if (m_hoverRow != -1 || m_hoverCol != -1) {
+            m_hoverRow = -1;
+            m_hoverCol = -1;
+            update();
+        }
+        return;
+    }
+
     int row = -1;
     int col = -1;
     cellAt(event->position(), row, col);
@@ -243,6 +297,21 @@ void GameWidget::leaveEvent(QEvent *event)
 
 void GameWidget::mousePressEvent(QMouseEvent *event)
 {
+    // 等待界面：只处理开始按钮。
+    if (m_gameState == GameState::Waiting) {
+        if (event->button() == Qt::LeftButton
+            && startButtonRect().contains(event->position())) {
+            m_gameState = GameState::Starting;
+            m_introTimer = 0.0;
+            update();
+        }
+        return;
+    }
+
+    // 字幕播放期间忽略所有点击。
+    if (m_gameState == GameState::Starting)
+        return;
+
     //1.右键取消卡片选择
     if (event->button() == Qt::RightButton) {
         m_selectedCard = -1;
@@ -493,8 +562,28 @@ void GameWidget::drawPlants(QPainter &painter)
 
 void GameWidget::onFrame()
 {
-    double dt = static_cast<double>(m_frameClock.restart()) / 1000.0;
-    dt = qBound(0.0, dt, 0.05);
+    const double dt = qBound(
+        0.0,
+        static_cast<double>(m_frameClock.restart()) / 1000.0,
+        0.05);
+
+    // 1. 等待界面：游戏时间不走。
+    if (m_gameState == GameState::Waiting)
+        return;
+
+    // 2. 开场字幕：只推进字幕计时。
+    if (m_gameState == GameState::Starting) {
+        m_introTimer += dt;
+
+        if (m_introTimer >=
+            kIntroCaptionDuration * kIntroCaptionCount) {
+            m_introTimer = 0.0;
+            m_gameState = GameState::Playing;
+        }
+
+        update();
+        return;
+    }
 
     bool changed = false;
 
@@ -526,6 +615,7 @@ void GameWidget::onFrame()
     // 4. 推进已经发射的豌豆。
     updatePeas(dt);
 
+    updateHitEffects(dt);
     // 5. 推进僵尸生成与移动。
     if (updateZombies(dt))
         changed = true;
@@ -535,7 +625,8 @@ void GameWidget::onFrame()
         || !m_suns.isEmpty()
         || !m_plants.isEmpty()
         || !m_peas.isEmpty()
-        || !m_zombies.isEmpty()) {
+        || !m_zombies.isEmpty()
+    || !m_hitEffects.isEmpty())    {
         update();
     }
 }
@@ -686,17 +777,36 @@ void GameWidget::drawSuns(QPainter &painter)
     }
 }
 
-QMovie *GameWidget::createZombieMovie()
+QMovie *GameWidget::createZombieMovie(const QString &path, bool repeat)
 {
-    QMovie *movie = new QMovie(
-        QStringLiteral(":/assets/zombie_normal_walk.gif"),
-        QByteArray(),
-        this);
-
+    QMovie *movie = new QMovie(path, QByteArray(), this);
     movie->setCacheMode(QMovie::CacheAll);
-    movie->start();
 
+    // 行走动画循环播放；受击和死亡动画播到最后一帧后停止。
+    if (!repeat) {
+        connect(movie, &QMovie::frameChanged, movie,
+                [movie](int frame) {
+                    if (movie->frameCount() > 0
+                        && frame >= movie->frameCount() - 1) {
+                        movie->stop();
+                    }
+                });
+    }
+
+    movie->start();
     return movie;
+}
+
+void GameWidget::setZombieMovie(ZombieState &zombie,
+                                const QString &path,
+                                bool repeat)
+{
+    if (zombie.movie) {
+        zombie.movie->stop();
+        zombie.movie->deleteLater();
+    }
+
+    zombie.movie = createZombieMovie(path, repeat);
 }
 
 void GameWidget::spawnZombie()
@@ -709,7 +819,12 @@ void GameWidget::spawnZombie()
     zombie.hp = kZombieHp;
     zombie.maxHp = kZombieHp;
     zombie.speed = kZombieSpeed;
-    zombie.movie = createZombieMovie();
+
+    zombie.mode = ZombieMode::Walking;
+    zombie.stateTimer = 0.0;
+    zombie.movie = createZombieMovie(
+        QStringLiteral(":/assets/zombie_normal_walk.gif"),
+        true);
 
     m_zombies.push_back(zombie);
 }
@@ -718,7 +833,6 @@ bool GameWidget::updateZombies(double dt)
 {
     bool changed = false;
 
-    // 1. 天降测试僵尸的简单计时器。
     m_zombieSpawnTimer -= dt;
 
     if (m_zombieSpawnTimer <= 0.0) {
@@ -727,10 +841,46 @@ bool GameWidget::updateZombies(double dt)
         changed = true;
     }
 
-    // 2. 倒序推进僵尸位置，并清理走出左侧的僵尸。
     for (int i = m_zombies.size() - 1; i >= 0; --i) {
         ZombieState &zombie = m_zombies[i];
 
+        // 1. Hit：暂停移动，等待受击动画播完。
+        if (zombie.mode == ZombieMode::Hit) {
+            zombie.stateTimer += dt;
+
+            if (zombie.stateTimer >= kZombieHitDuration) {
+                zombie.mode = ZombieMode::Walking;
+                zombie.stateTimer = 0.0;
+
+                setZombieMovie(
+                    zombie,
+                    QStringLiteral(":/assets/zombie_normal_walk.gif"),
+                    true);
+
+                changed = true;
+            }
+
+            continue;
+        }
+
+        // 2. Dying：暂停移动，死亡动画播完后移除。
+        if (zombie.mode == ZombieMode::Dying) {
+            zombie.stateTimer += dt;
+
+            if (zombie.stateTimer >= kZombieDeathDuration) {
+                if (zombie.movie) {
+                    zombie.movie->stop();
+                    zombie.movie->deleteLater();
+                }
+
+                m_zombies.removeAt(i);
+                changed = true;
+            }
+
+            continue;
+        }
+
+        // 3. Walking：向左移动，离场后移除。
         zombie.x -= zombie.speed * dt;
 
         if (zombie.x < kBoardX - kZombieRemoveMargin) {
@@ -750,7 +900,7 @@ bool GameWidget::updateZombies(double dt)
 void GameWidget::drawZombies(QPainter &painter)
 {
     for (const ZombieState &zombie : std::as_const(m_zombies)) {
-        QPixmap image = m_zombieWalkFallback;
+        QPixmap image;
 
         if (zombie.movie && zombie.movie->isValid()) {
             const QPixmap current = zombie.movie->currentPixmap();
@@ -759,13 +909,16 @@ void GameWidget::drawZombies(QPainter &painter)
                 image = current;
         }
 
+        // 非死亡状态取不到动画帧时，使用行走静态帧兜底。
+        if (image.isNull() && zombie.mode != ZombieMode::Dying)
+            image = m_zombieWalkFallback;
+
         if (image.isNull())
             continue;
 
         const double drawWidth = image.width() * kZombieScale;
         const double drawHeight = image.height() * kZombieScale;
 
-        // 脚底位于当前行底部附近，向上绘制整个僵尸。
         const double baseline =
             kBoardY + zombie.row * kCellHeight + kCellHeight - 2.0;
 
@@ -818,9 +971,40 @@ void GameWidget::updatePeas(double dt)
 
         if (pea.pos.x() > kBoardX + kBoardWidth + kPeaRemoveMargin) {
             m_peas.removeAt(i);
+            continue;
         }
+
+        int hitIndex = -1;
+        double nearestX = 1.0e9;
+
+        for (int j = 0; j < m_zombies.size(); ++j) {
+            const ZombieState &zombie = m_zombies[j];
+
+            if (zombie.mode == ZombieMode::Dying)
+                continue;
+            if (zombie.row != pea.row)
+                continue;
+
+            const bool overlaps =
+                pea.pos.x() + kPeaHitRadius
+                    >= zombie.x - kZombieHitHalfWidth
+                && pea.pos.x() - kPeaHitRadius
+                       <= zombie.x + kZombieHitHalfWidth;
+
+            if (overlaps && zombie.x < nearestX) {
+                nearestX = zombie.x;
+                hitIndex = j;
+            }
+        }
+
+        if (hitIndex < 0)
+            continue;
+
+        damageZombie(hitIndex, pea.damage, pea.pos);
+        m_peas.removeAt(i);
     }
 }
+
 void GameWidget::drawPeas(QPainter &painter)
 {
     for (const PeaState &pea : std::as_const(m_peas)) {
@@ -839,5 +1023,169 @@ void GameWidget::drawPeas(QPainter &painter)
             painter.setBrush(QColor(125, 220, 80));
             painter.drawEllipse(pea.pos, 10.0, 10.0);
         }
+    }
+}
+
+QRectF GameWidget::startButtonRect() const
+{
+    return QRectF(kStartButtonX,
+                  kStartButtonY,
+                  kStartButtonWidth,
+                  kStartButtonHeight);
+}
+
+void GameWidget::drawWaitingScreen(QPainter &painter)
+{
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+
+    if (!m_waitBackground.isNull()) {
+        painter.drawPixmap(rect(), m_waitBackground);
+    } else {
+        painter.fillRect(rect(), QColor(25, 48, 45));
+    }
+
+    const QRectF button = startButtonRect();
+
+    if (!m_startButton.isNull()) {
+        painter.drawPixmap(button,
+                           m_startButton,
+                           QRectF(m_startButton.rect()));
+    } else {
+        painter.setPen(QPen(QColor(46, 54, 73), 2.0));
+        painter.setBrush(QColor(93, 103, 130));
+        painter.drawRoundedRect(button, 10.0, 10.0);
+    }
+
+    QFont font(QStringLiteral("Microsoft YaHei UI"));
+    font.setPixelSize(21);
+    font.setBold(true);
+    painter.setFont(font);
+
+    painter.setPen(QColor(35, 28, 24, 210));
+    painter.drawText(button.translated(1.5, 2.0),
+                     Qt::AlignCenter,
+                     QStringLiteral("开始游戏"));
+
+    painter.setPen(QColor(255, 244, 216));
+    painter.drawText(button,
+                     Qt::AlignCenter,
+                     QStringLiteral("开始游戏"));
+}
+
+void GameWidget::drawIntroCaption(QPainter &painter)
+{
+    const int captionIndex = qBound(
+        0,
+        static_cast<int>(m_introTimer / kIntroCaptionDuration),
+        kIntroCaptionCount - 1);
+
+    const QPixmap &caption = m_introCaptions[captionIndex];
+
+    if (caption.isNull())
+        return;
+
+    painter.save();
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+
+    const double scale = qMin(
+        kCaptionMaxWidth / caption.width(),
+        kCaptionMaxHeight / caption.height());
+
+    const double captionWidth = caption.width() * scale;
+    const double captionHeight = caption.height() * scale;
+
+    // 居中显示在草地和商店界面之上。
+    const QRectF target((this->width() - captionWidth) / 2.0,
+                        (this->height() - captionHeight) / 2.0,
+                        captionWidth,
+                        captionHeight);
+
+    painter.drawPixmap(target, caption, QRectF(caption.rect()));
+
+    painter.restore();
+}
+
+void GameWidget::startZombieHit(ZombieState &zombie)
+{
+    zombie.mode = ZombieMode::Hit;
+    zombie.stateTimer = 0.0;
+
+    setZombieMovie(zombie,
+                   QStringLiteral(":/assets/zombie_normal_hit.gif"),
+                   false);
+}
+
+void GameWidget::startZombieDeath(ZombieState &zombie)
+{
+    zombie.mode = ZombieMode::Dying;
+    zombie.stateTimer = 0.0;
+
+    setZombieMovie(zombie,
+                   QStringLiteral(":/assets/zombie_normal_die.gif"),
+                   false);
+}
+
+void GameWidget::damageZombie(int index,
+                              int damage,
+                              const QPointF &hitPos)
+{
+    if (index < 0 || index >= m_zombies.size())
+        return;
+
+    ZombieState &zombie = m_zombies[index];
+
+    if (zombie.mode == ZombieMode::Dying)
+        return;
+
+    zombie.hp = qMax(0.0, zombie.hp - damage);
+
+    HitEffect effect;
+    effect.pos = hitPos;
+    effect.life = kPeaHitEffectLife;
+    m_hitEffects.push_back(effect);
+
+    if (zombie.hp <= 0.0) {
+        startZombieDeath(zombie);
+    } else {
+        startZombieHit(zombie);
+    }
+}
+
+void GameWidget::updateHitEffects(double dt)
+{
+    for (int i = m_hitEffects.size() - 1; i >= 0; --i) {
+        m_hitEffects[i].life -= dt;
+
+        if (m_hitEffects[i].life <= 0.0)
+            m_hitEffects.removeAt(i);
+    }
+}
+
+void GameWidget::drawHitEffects(QPainter &painter)
+{
+    for (const HitEffect &effect : std::as_const(m_hitEffects)) {
+        const double opacity =
+            qBound(0.0, effect.life / kPeaHitEffectLife, 1.0);
+
+        painter.save();
+        painter.setOpacity(opacity);
+
+        if (!m_peaHitSprite.isNull()) {
+            const QRectF target(
+                effect.pos.x() - kPeaHitEffectSize / 2.0,
+                effect.pos.y() - kPeaHitEffectSize / 2.0,
+                kPeaHitEffectSize,
+                kPeaHitEffectSize);
+
+            painter.drawPixmap(target,
+                               m_peaHitSprite,
+                               QRectF(m_peaHitSprite.rect()));
+        } else {
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(QColor(185, 245, 110));
+            painter.drawEllipse(effect.pos, 10.0, 10.0);
+        }
+
+        painter.restore();
     }
 }

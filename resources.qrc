@@ -11,5 +11,13 @@
         <file alias="sun.gif">assets/sun.gif</file>
         <file alias="zombie_normal_walk.gif">assets/zombie_normal_walk.gif</file>
         <file alias="pea.png">assets/pea.png</file>
+        <file alias="waiting_background.png">assets/waiting_background.png</file>
+        <file alias="start_button.png">assets/start_button.png</file>
+        <file alias="intro_hao.png">assets/intro_hao.png</file>
+        <file alias="intro_ready.png">assets/intro_ready.png</file>
+        <file alias="intro_go.png">assets/intro_go.png</file>
+        <file alias="zombie_normal_walk.gif">assets/zombie_normal_walk.gif</file>
+        <file alias="zombie_normal_hit.gif">assets/zombie_normal_hit.gif</file>
+        <file alias="zombie_normal_die.gif">assets/zombie_normal_die.gif</file>
     </qresource>
 </RCC>
