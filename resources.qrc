@@ -8,5 +8,8 @@
         <file alias="plant_sunflower.gif">assets/plant_sunflower.gif</file>
         <file alias="plant_peashooter.gif">assets/plant_peashooter.gif</file>
         <file alias="plant_wallnut.gif">assets/plant_wallnut.gif</file>
+        <file alias="sun.gif">assets/sun.gif</file>
+        <file alias="zombie_normal_walk.gif">assets/zombie_normal_walk.gif</file>
+        <file alias="pea.png">assets/pea.png</file>
     </qresource>
 </RCC>

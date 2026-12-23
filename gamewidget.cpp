@@ -4,12 +4,15 @@
 #include <QEvent>
 #include <QFont>
 #include <QMouseEvent>
+#include <QMovie>
 #include <QPainter>
 #include <QPaintEvent>
 #include <QPen>
+#include <QRandomGenerator>
 #include <QTimer>
 #include <QtMath>
 
+#include <cmath>
 #include <utility>
 
 namespace {
@@ -28,10 +31,10 @@ constexpr int kBoardWidth = kCols * kCellWidth;
 constexpr int kBoardHeight = kRows * kCellHeight;
 
 // 植物卡片的共同布局参数
-constexpr double kCardFirstX = 140.0;
-constexpr double kCardY = 5.0;
-constexpr double kCardWidth = 60.0;
-constexpr double kCardHeight = 84.0;
+constexpr double kCardFirstX = 141.0;
+constexpr double kCardY = 10.0;
+constexpr double kCardWidth = 52.0;
+constexpr double kCardHeight = 73.0;
 constexpr double kCardGap = 3.0;
 
 // 数组下标与 PlantKind / 卡片槽位一一对应：
@@ -48,6 +51,33 @@ constexpr double kCardCooldownSeconds[3] = {
     12.0
 };
 
+/* ---------------- 阳光系统 ---------------- */
+
+constexpr int kSunValue = 25;
+constexpr double kSkySunInterval = 8.5;
+constexpr double kSunLifetime = 12.0;
+constexpr double kSunFallSpeed = 145.0;
+constexpr double kSunDrawSize = 54.0;
+constexpr double kSunClickRadius = 38.0;
+
+constexpr double kSunflowerFirstDelay = 3.0;
+constexpr double kSunflowerProduceInterval = 8.5;
+
+/* ---------------- 僵尸系统 ---------------- */
+
+constexpr double kZombieSpawnInterval = 8.0;
+constexpr double kZombieSpeed = 22.0;
+constexpr int kZombieHp = 120;
+constexpr double kZombieScale = 1;
+constexpr double kZombieRemoveMargin = 80.0;
+
+/* ---------------- 豌豆射手系统 ---------------- */
+
+constexpr double kPeashooterFireInterval = 1.35;
+constexpr double kPeaSpeed = 360.0;
+constexpr int kPeaDamage = 20;
+constexpr double kPeaDrawSize = 28.0;
+constexpr double kPeaRemoveMargin = 80.0;
 } // namespace
 
 GameWidget::GameWidget(QWidget *parent)
@@ -66,11 +96,14 @@ GameWidget::GameWidget(QWidget *parent)
     m_cards[1].load(QStringLiteral(":/assets/card_peashooter.png"));
     m_cards[2].load(QStringLiteral(":/assets/card_wallnut.png"));
 
-    // 3. 加载植物图像。
+    // 3. 加载植物图像
     // 目前只会显示 GIF 的第一帧，使用 QPixmap
     m_plantSprites[0].load(QStringLiteral(":/assets/plant_sunflower.gif"));
     m_plantSprites[1].load(QStringLiteral(":/assets/plant_peashooter.gif"));
     m_plantSprites[2].load(QStringLiteral(":/assets/plant_wallnut.gif"));
+
+    // 豌豆子弹图像
+    m_peaSprite.load(QStringLiteral(":/assets/pea.png"));
 
     // 4. 启动约 60 FPS 的帧循环，用于推进卡片冷却
     m_frameTimer = new QTimer(this);
@@ -82,6 +115,18 @@ GameWidget::GameWidget(QWidget *parent)
 
     m_frameClock.start();
     m_frameTimer->start();
+
+    // 5. 加载并启动阳光 GIF 动画
+    m_sunMovie = new QMovie(QStringLiteral(":/assets/sun.gif"),
+                            QByteArray(),
+                            this);
+    m_sunMovie->setCacheMode(QMovie::CacheAll);
+    m_sunMovie->start();
+
+    // 僵尸 GIF 的静态兜底帧，正常动画由每只僵尸自己的 QMovie 播放。
+    m_zombieWalkFallback.load(
+        QStringLiteral(":/assets/zombie_normal_walk.gif"));
+
 }
 
 void GameWidget::paintEvent(QPaintEvent *event)
@@ -91,10 +136,13 @@ void GameWidget::paintEvent(QPaintEvent *event)
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
 
+    // 绘制顺序就是图层顺序：
+    // 背景 → 悬停格 → 选中格 → 植物 → 阳光 → 顶部栏。
+
+    // 1. 绘制草坪背景；资源缺失时使用纯色网格兜底。
     if (!m_background.isNull()) {
         painter.drawPixmap(rect(), m_background);
     } else {
-        //1. 绘制草坪背景
         painter.fillRect(rect(), QColor(35, 91, 65));
 
         for (int row = 0; row < kRows; ++row) {
@@ -111,19 +159,19 @@ void GameWidget::paintEvent(QPaintEvent *event)
         }
     }
 
-    //2.鼠标悬停格：只叠加半透明提示，不遮挡真实草坪贴图。
+    // 2. 鼠标悬停格：叠加半透明提示，不遮挡真实草坪。
     if (m_hoverRow >= 0 && m_hoverCol >= 0) {
-        const QRectF cell(kBoardX + m_hoverCol * kCellWidth + 3.0,
-                          kBoardY + m_hoverRow * kCellHeight + 3.0,
-                          kCellWidth - 6.0,
-                          kCellHeight - 6.0);
+        const QRectF hoverCell(kBoardX + m_hoverCol * kCellWidth + 3.0,
+                               kBoardY + m_hoverRow * kCellHeight + 3.0,
+                               kCellWidth - 6.0,
+                               kCellHeight - 6.0);
 
         painter.setPen(QPen(QColor(255, 241, 140), 3.0));
         painter.setBrush(QColor(255, 255, 255, 42));
-        painter.drawRoundedRect(cell, 10.0, 10.0);
+        painter.drawRoundedRect(hoverCell, 10.0, 10.0);
     }
 
-    // 左键点击后保持选中的格子。
+    // 3. 左键点击后保留的选中格。
     if (m_selectedRow >= 0 && m_selectedCol >= 0) {
         const QRectF selectedCell(kBoardX + m_selectedCol * kCellWidth + 5.0,
                                   kBoardY + m_selectedRow * kCellHeight + 5.0,
@@ -134,7 +182,14 @@ void GameWidget::paintEvent(QPaintEvent *event)
         painter.setBrush(QColor(255, 190, 70, 58));
         painter.drawRoundedRect(selectedCell, 10.0, 10.0);
     }
+
     drawPlants(painter);
+    drawPeas(painter);
+
+    drawZombies(painter);
+
+    drawSuns(painter);
+
     drawTopBar(painter);
 }
 
@@ -152,6 +207,30 @@ void GameWidget::mouseMoveEvent(QMouseEvent *event)
 
     QWidget::mouseMoveEvent(event);
 }
+
+QMovie *GameWidget::createPlantMovie(PlantKind kind)
+{
+    QString path;
+
+    switch (kind) {
+    case PlantKind::Sunflower:
+        path = QStringLiteral(":/assets/plant_sunflower.gif");
+        break;
+    case PlantKind::Peashooter:
+        path = QStringLiteral(":/assets/plant_peashooter.gif");
+        break;
+    case PlantKind::Wallnut:
+        path = QStringLiteral(":/assets/plant_wallnut.gif");
+        break;
+    }
+
+    QMovie *movie = new QMovie(path, QByteArray(), this);
+    movie->setCacheMode(QMovie::CacheAll);
+    movie->start();
+
+    return movie;
+}
+
 
 void GameWidget::leaveEvent(QEvent *event)
 {
@@ -177,7 +256,16 @@ void GameWidget::mousePressEvent(QMouseEvent *event)
         return;
     }
 
-    //3. 先判断卡片，因为第一行草坪顶部与顶栏有重叠
+    // 3. 点击阳光：立即收集并增加阳光值。
+    const int clickedSun = sunAt(event->position());
+
+    if (clickedSun >= 0) {
+        collectSun(clickedSun);
+        update();
+        return;
+    }
+
+    //4. 先判断卡片，因为第一行草坪顶部与顶栏有重叠
     const int clickedCard = cardAt(event->position());
 
     if (clickedCard >= 0) {
@@ -195,12 +283,12 @@ void GameWidget::mousePressEvent(QMouseEvent *event)
         return;
     }
 
-    // 没点中卡片，再按原来的逻辑处理草坪格子
+    //5. 没点中卡片，再按原来的逻辑处理草坪格子
     int row = -1;
     int col = -1;
 
     if (cellAt(event->position(), row, col)) {
-        // 4.1 手里有卡片：尝试种植。
+        // 5.1 手里有卡片：尝试种植。
         if (m_selectedCard >= 0) {
             const int cardIndex = m_selectedCard;
             const bool cooling = m_cardCooldown[cardIndex] > 0.0;
@@ -211,6 +299,14 @@ void GameWidget::mousePressEvent(QMouseEvent *event)
                 plant.kind = static_cast<PlantKind>(cardIndex);
                 plant.row = row;
                 plant.col = col;
+
+                if (plant.kind == PlantKind::Sunflower) {
+                    plant.actionTimer = kSunflowerFirstDelay;
+                } else if (plant.kind == PlantKind::Peashooter) {
+                    plant.actionTimer = 0.2;
+                }
+
+                plant.movie = createPlantMovie(plant.kind);
                 m_plants.push_back(plant);
 
                 m_sun -= kCardCosts[cardIndex];
@@ -226,11 +322,11 @@ void GameWidget::mousePressEvent(QMouseEvent *event)
             return;
         }
 
-        // 4.2 手里没卡片：保留原来的格子点击测试。
+        // 5.2 手里没卡片：保留原来的格子点击测试。
         m_selectedRow = row;
         m_selectedCol = col;
     } else {
-        // 4.3 点击棋盘外：清除选中格。
+        // 5.3 点击棋盘外：清除选中格。
         m_selectedRow = -1;
         m_selectedCol = -1;
     }
@@ -369,34 +465,40 @@ void GameWidget::drawPlants(QPainter &painter)
 {
     for (const PlantState &plant : std::as_const(m_plants)) {
         const int index = static_cast<int>(plant.kind);
-        const QPixmap &sprite = m_plantSprites[index];
 
-        // 资源缺失时跳过该植物，避免绘制空图片。
-        if (sprite.isNull())
+        // 优先使用正在播放的 GIF 当前帧，失败时退回静态第一帧。
+        QPixmap image = m_plantSprites[index];
+
+        if (plant.movie && plant.movie->isValid()) {
+            const QPixmap current = plant.movie->currentPixmap();
+
+            if (!current.isNull())
+                image = current;
+        }
+
+        if (image.isNull())
             continue;
 
-        // 以格子中心为基准，将植物视觉位置略微下移。
         QPointF center = cellCenter(plant.row, plant.col);
         center.ry() += 8.0;
 
-        const QRectF target(center.x() - sprite.width() / 2.0,
-                            center.y() - sprite.height() / 2.0,
-                            sprite.width(),
-                            sprite.height());
+        const QRectF target(center.x() - image.width() / 2.0,
+                            center.y() - image.height() / 2.0,
+                            image.width(),
+                            image.height());
 
-        painter.drawPixmap(target, sprite, QRectF(sprite.rect()));
+        painter.drawPixmap(target, image, QRectF(image.rect()));
     }
 }
 
 void GameWidget::onFrame()
 {
-    // 将本次帧间隔从毫秒转换为秒，并限制最大步长。
     double dt = static_cast<double>(m_frameClock.restart()) / 1000.0;
     dt = qBound(0.0, dt, 0.05);
 
     bool changed = false;
 
-    // 推进三张卡片的冷却时间。
+    // 1. 卡片冷却。
     for (int i = 0; i < 3; ++i) {
         if (m_cardCooldown[i] > 0.0) {
             m_cardCooldown[i] = qMax(0.0, m_cardCooldown[i] - dt);
@@ -404,7 +506,338 @@ void GameWidget::onFrame()
         }
     }
 
-    // 只有冷却状态变化时才请求重绘。
-    if (changed)
+    // 2. 植物行为：向日葵产出、豌豆射手开火。
+    updatePlants(dt);
+
+    // 3. 天降阳光与场上阳光。
+    m_skySunTimer -= dt;
+
+    if (m_skySunTimer <= 0.0) {
+        spawnSkySun();
+
+        const double variation =
+            0.9 + QRandomGenerator::global()->generateDouble() * 0.2;
+        m_skySunTimer = kSkySunInterval * variation;
+        changed = true;
+    }
+
+    updateSuns(dt);
+
+    // 4. 推进已经发射的豌豆。
+    updatePeas(dt);
+
+    // 5. 推进僵尸生成与移动。
+    if (updateZombies(dt))
+        changed = true;
+
+    // 6. 有状态变化或场上存在活动对象时重绘一次。
+    if (changed
+        || !m_suns.isEmpty()
+        || !m_plants.isEmpty()
+        || !m_peas.isEmpty()
+        || !m_zombies.isEmpty()) {
         update();
+    }
+}
+
+void GameWidget::spawnSkySun()
+{
+    QRandomGenerator *rng = QRandomGenerator::global();
+
+    const double minX = kBoardX + 48.0;
+    const double maxX = kBoardX + kBoardWidth - 48.0;
+    const double minY = kBoardY + 75.0;
+    const double maxY = kBoardY + kBoardHeight - 55.0;
+
+    const double targetX = minX + rng->generateDouble() * (maxX - minX);
+    const double targetY = minY + rng->generateDouble() * (maxY - minY);
+
+    SunToken sun;
+    sun.target = QPointF(targetX, targetY);
+    sun.pos = QPointF(targetX + (rng->generateDouble() - 0.5) * 120.0,
+                      kBoardY + 40.0);
+    sun.life = kSunLifetime;
+
+    m_suns.push_back(sun);
+}
+
+void GameWidget::spawnSunFromPlant(const PlantState &plant)
+{
+    QRandomGenerator *rng = QRandomGenerator::global();
+
+    const QPointF base = cellCenter(plant.row, plant.col);
+
+    SunToken sun;
+    sun.pos = base + QPointF(0.0, -20.0);
+    sun.target = QPointF(
+        qBound(kBoardX + 40.0,
+               base.x() + (rng->generateDouble() - 0.5) * 70.0,
+               kBoardX + kBoardWidth - 40.0),
+        qBound(kBoardY + 55.0,
+               base.y() + 28.0 + rng->generateDouble() * 12.0,
+               kBoardY + kBoardHeight - 35.0));
+    sun.life = kSunLifetime;
+
+    m_suns.push_back(sun);
+}
+
+void GameWidget::updatePlants(double dt)
+{
+    for (int i = 0; i < m_plants.size(); ++i) {
+        PlantState &plant = m_plants[i];
+
+        if (plant.kind == PlantKind::Sunflower) {
+            plant.actionTimer -= dt;
+
+            if (plant.actionTimer <= 0.0) {
+                spawnSunFromPlant(plant);
+                plant.actionTimer = kSunflowerProduceInterval;
+            }
+        } else if (plant.kind == PlantKind::Peashooter) {
+            plant.actionTimer -= dt;
+
+            if (plant.actionTimer <= 0.0) {
+                if (hasZombieAhead(plant)) {
+                    spawnPea(plant);
+                    plant.actionTimer = kPeashooterFireInterval;
+                } else {
+                    // 没目标时短暂等待，下一次很快再检查。
+                    plant.actionTimer = 0.08;
+                }
+            }
+        }
+    }
+}
+
+void GameWidget::updateSuns(double dt)
+{
+    for (int i = m_suns.size() - 1; i >= 0; --i) {
+        SunToken &sun = m_suns[i];
+
+        sun.life -= dt;
+
+        if (sun.life <= 0.0) {
+            m_suns.removeAt(i);
+            continue;
+        }
+
+        const QPointF delta = sun.target - sun.pos;
+        const double distance = std::hypot(delta.x(), delta.y());
+        const double step = kSunFallSpeed * dt;
+
+        if (distance <= step || distance < 0.5) {
+            sun.pos = sun.target;
+        } else {
+            sun.pos += delta * (step / distance);
+        }
+    }
+}
+
+int GameWidget::sunAt(const QPointF &position) const
+{
+    for (int i = m_suns.size() - 1; i >= 0; --i) {
+        const QPointF delta = position - m_suns.at(i).pos;
+
+        if (std::hypot(delta.x(), delta.y()) <= kSunClickRadius)
+            return i;
+    }
+
+    return -1;
+}
+
+void GameWidget::collectSun(int index)
+{
+    if (index < 0 || index >= m_suns.size())
+        return;
+
+    m_sun += kSunValue;
+    m_suns.removeAt(index);
+}
+
+void GameWidget::drawSuns(QPainter &painter)
+{
+    if (!m_sunMovie)
+        return;
+
+    const QPixmap frame = m_sunMovie->currentPixmap();
+
+    for (const SunToken &sun : std::as_const(m_suns)) {
+        // 最后 1.5 秒逐渐变淡，提示即将消失。
+        const double opacity = qBound(0.0, sun.life / 1.5, 1.0);
+
+        painter.save();
+        painter.setOpacity(opacity);
+
+        if (!frame.isNull()) {
+            const QRectF target(sun.pos.x() - kSunDrawSize / 2.0,
+                                sun.pos.y() - kSunDrawSize / 2.0,
+                                kSunDrawSize,
+                                kSunDrawSize);
+
+            painter.drawPixmap(target, frame, QRectF(frame.rect()));
+        } else {
+            // GIF 加载失败时的简单圆形兜底。
+            painter.setPen(QPen(QColor(196, 124, 20), 2.0));
+            painter.setBrush(QColor(255, 215, 52));
+            painter.drawEllipse(sun.pos, 24.0, 24.0);
+        }
+
+        painter.restore();
+    }
+}
+
+QMovie *GameWidget::createZombieMovie()
+{
+    QMovie *movie = new QMovie(
+        QStringLiteral(":/assets/zombie_normal_walk.gif"),
+        QByteArray(),
+        this);
+
+    movie->setCacheMode(QMovie::CacheAll);
+    movie->start();
+
+    return movie;
+}
+
+void GameWidget::spawnZombie()
+{
+    ZombieState zombie;
+
+    zombie.row = static_cast<int>(
+        QRandomGenerator::global()->bounded(kRows));
+    zombie.x = kBoardX + kBoardWidth + 45.0;
+    zombie.hp = kZombieHp;
+    zombie.maxHp = kZombieHp;
+    zombie.speed = kZombieSpeed;
+    zombie.movie = createZombieMovie();
+
+    m_zombies.push_back(zombie);
+}
+
+bool GameWidget::updateZombies(double dt)
+{
+    bool changed = false;
+
+    // 1. 天降测试僵尸的简单计时器。
+    m_zombieSpawnTimer -= dt;
+
+    if (m_zombieSpawnTimer <= 0.0) {
+        spawnZombie();
+        m_zombieSpawnTimer = kZombieSpawnInterval;
+        changed = true;
+    }
+
+    // 2. 倒序推进僵尸位置，并清理走出左侧的僵尸。
+    for (int i = m_zombies.size() - 1; i >= 0; --i) {
+        ZombieState &zombie = m_zombies[i];
+
+        zombie.x -= zombie.speed * dt;
+
+        if (zombie.x < kBoardX - kZombieRemoveMargin) {
+            if (zombie.movie) {
+                zombie.movie->stop();
+                zombie.movie->deleteLater();
+            }
+
+            m_zombies.removeAt(i);
+            changed = true;
+        }
+    }
+
+    return changed;
+}
+
+void GameWidget::drawZombies(QPainter &painter)
+{
+    for (const ZombieState &zombie : std::as_const(m_zombies)) {
+        QPixmap image = m_zombieWalkFallback;
+
+        if (zombie.movie && zombie.movie->isValid()) {
+            const QPixmap current = zombie.movie->currentPixmap();
+
+            if (!current.isNull())
+                image = current;
+        }
+
+        if (image.isNull())
+            continue;
+
+        const double drawWidth = image.width() * kZombieScale;
+        const double drawHeight = image.height() * kZombieScale;
+
+        // 脚底位于当前行底部附近，向上绘制整个僵尸。
+        const double baseline =
+            kBoardY + zombie.row * kCellHeight + kCellHeight - 2.0;
+
+        const QRectF target(zombie.x - drawWidth / 2.0,
+                            baseline - drawHeight,
+                            drawWidth,
+                            drawHeight);
+
+        painter.drawPixmap(target, image, QRectF(image.rect()));
+    }
+}
+
+bool GameWidget::hasZombieAhead(const PlantState &plant) const
+{
+    const double plantX = cellCenter(plant.row, plant.col).x();
+
+    for (const ZombieState &zombie : std::as_const(m_zombies)) {
+        if (zombie.row != plant.row)
+            continue;
+
+        if (zombie.x > plantX - 12.0
+            && zombie.x < kBoardX + kBoardWidth + 100.0) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+void GameWidget::spawnPea(const PlantState &plant)
+{
+    QPointF origin = cellCenter(plant.row, plant.col);
+    origin.ry() += 2.0;
+
+    PeaState pea;
+    pea.pos = QPointF(origin.x() + 34.0, origin.ry());
+    pea.row = plant.row;
+    pea.speed = kPeaSpeed;
+    pea.damage = kPeaDamage;
+
+    m_peas.push_back(pea);
+}
+
+void GameWidget::updatePeas(double dt)
+{
+    for (int i = m_peas.size() - 1; i >= 0; --i) {
+        PeaState &pea = m_peas[i];
+
+        pea.pos.rx() += pea.speed * dt;
+
+        if (pea.pos.x() > kBoardX + kBoardWidth + kPeaRemoveMargin) {
+            m_peas.removeAt(i);
+        }
+    }
+}
+void GameWidget::drawPeas(QPainter &painter)
+{
+    for (const PeaState &pea : std::as_const(m_peas)) {
+        if (!m_peaSprite.isNull()) {
+            const QRectF target(pea.pos.x() - kPeaDrawSize / 2.0,
+                                pea.pos.y() - kPeaDrawSize / 2.0,
+                                kPeaDrawSize,
+                                kPeaDrawSize);
+
+            painter.drawPixmap(target,
+                               m_peaSprite,
+                               QRectF(m_peaSprite.rect()));
+        } else {
+            // 图片缺失时的兜底。
+            painter.setPen(QPen(QColor(34, 112, 39), 2.0));
+            painter.setBrush(QColor(125, 220, 80));
+            painter.drawEllipse(pea.pos, 10.0, 10.0);
+        }
+    }
 }
