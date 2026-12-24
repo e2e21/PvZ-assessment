@@ -12,6 +12,7 @@
 #include <QTimer>
 #include <QtMath>
 
+#include <algorithm>
 #include <cmath>
 #include <utility>
 
@@ -76,6 +77,20 @@ constexpr double kSunClickRadius = 38.0;
 constexpr double kSunflowerFirstDelay = 3.0;
 constexpr double kSunflowerProduceInterval = 8.5;
 
+double plantMaxHp(PlantKind kind)
+{
+    switch (kind) {
+    case PlantKind::Sunflower:
+        return 140.0;
+    case PlantKind::Peashooter:
+        return 140.0;
+    case PlantKind::Wallnut:
+        return 820.0;
+    }
+
+    return 140.0;
+}
+
 /* ---------------- 豌豆射手系统 ---------------- */
 
 constexpr double kPeashooterFireInterval = 1.35;
@@ -86,11 +101,12 @@ constexpr double kPeaRemoveMargin = 80.0;
 
 /* ---------------- 僵尸与命中 ---------------- */
 
-constexpr double kZombieSpawnInterval = 8.0;
-constexpr double kZombieSpeed = 22.0;
-constexpr int kZombieHp = 120;
+constexpr int kNormalZombieHp = 120;
+constexpr int kConeZombieHp = 240;
+
+constexpr double kNormalZombieSpeed = 22.0;
+constexpr double kConeZombieSpeed = 19.0;
 constexpr double kZombieScale = 1.0;
-constexpr double kZombieRemoveMargin = 80.0;
 
 constexpr double kZombieHitHalfWidth = 22.0;
 constexpr double kPeaHitRadius = 8.0;
@@ -100,6 +116,43 @@ constexpr double kZombieDeathDuration = 0.80;
 
 constexpr double kPeaHitEffectLife = 0.16;
 constexpr double kPeaHitEffectSize = 42.0;
+
+constexpr double kZombieEatReach = 48.0;
+constexpr double kZombieBiteInterval = 0.85;
+constexpr double kZombieBiteDamage = 24.0;
+
+/* ---------------- 关卡波次 ---------------- */
+
+struct WaveDef {
+    double startTime;
+    int normalCount;
+    int coneCount;
+    double spawnGap;
+};
+
+constexpr WaveDef kWaves[] = {
+    {  5.0, 1, 0, 1.2 },
+    { 17.0, 2, 0, 1.4 },
+    { 30.0, 2, 1, 1.3 },
+    { 44.0, 3, 1, 1.2 },
+    { 59.0, 3, 2, 1.1 },
+    { 74.0, 4, 3, 0.9 }
+};
+
+constexpr int kWaveCount =
+    static_cast<int>(sizeof(kWaves) / sizeof(kWaves[0]));
+
+constexpr double kLevelDuration = 92.0;
+constexpr double kWaveBannerDuration = 1.8;
+
+/* ---------------- 胜负与结算 ---------------- */
+
+constexpr double kLoseLineX = 30.0;
+
+constexpr double kRestartButtonX = 380.0;
+constexpr double kRestartButtonY = 632.0;
+constexpr double kRestartButtonWidth = 200.0;
+constexpr double kRestartButtonHeight = 64.0;
 
 } // namespace
 
@@ -162,9 +215,17 @@ GameWidget::GameWidget(QWidget *parent)
     // 僵尸 GIF 的静态兜底帧，正常动画由每只僵尸自己的 QMovie 播放。
     m_zombieWalkFallback.load(
         QStringLiteral(":/assets/zombie_normal_walk.gif"));
+    m_zombieConeWalkFallback.load(
+        QStringLiteral(":/assets/zombie_cone_walk.gif"));
     m_peaHitSprite.load(
         QStringLiteral(":/assets/pea_hit.gif"));
+    m_waveWarning.load(
+        QStringLiteral(":/assets/wave_warning.png"));
 
+    m_victoryImage.load(
+        QStringLiteral(":/assets/victory_trophy.png"));
+    m_defeatImage.load(
+        QStringLiteral(":/assets/defeat_brain.png"));
 }
 
 void GameWidget::paintEvent(QPaintEvent *event)
@@ -233,9 +294,17 @@ void GameWidget::paintEvent(QPaintEvent *event)
     drawSuns(painter);
     drawTopBar(painter);
 
+    if (m_gameState == GameState::Playing)
+        drawWaveHud(painter);
+
     // 4. Starting 阶段在草地背景和商店栏上叠加字幕。
     if (m_gameState == GameState::Starting)
         drawIntroCaption(painter);
+
+    if (m_gameState == GameState::Won
+        || m_gameState == GameState::Lost) {
+        drawResultOverlay(painter);
+    }
 }
 
 void GameWidget::mouseMoveEvent(QMouseEvent *event)
@@ -262,7 +331,7 @@ void GameWidget::mouseMoveEvent(QMouseEvent *event)
     QWidget::mouseMoveEvent(event);
 }
 
-QMovie *GameWidget::createPlantMovie(PlantKind kind)
+QMovie *GameWidget::createPlantMovie(PlantKind kind, int stage)
 {
     QString path;
 
@@ -270,11 +339,21 @@ QMovie *GameWidget::createPlantMovie(PlantKind kind)
     case PlantKind::Sunflower:
         path = QStringLiteral(":/assets/plant_sunflower.gif");
         break;
+
     case PlantKind::Peashooter:
         path = QStringLiteral(":/assets/plant_peashooter.gif");
         break;
+
     case PlantKind::Wallnut:
-        path = QStringLiteral(":/assets/plant_wallnut.gif");
+        if (stage == 1) {
+            path = QStringLiteral(
+                ":/assets/plant_wallnut_damaged.gif");
+        } else if (stage == 2) {
+            path = QStringLiteral(
+                ":/assets/plant_wallnut_cracked.gif");
+        } else {
+            path = QStringLiteral(":/assets/plant_wallnut.gif");
+        }
         break;
     }
 
@@ -297,7 +376,7 @@ void GameWidget::leaveEvent(QEvent *event)
 
 void GameWidget::mousePressEvent(QMouseEvent *event)
 {
-    // 等待界面：只处理开始按钮。
+    // 1. 等待界面：只响应开始按钮。
     if (m_gameState == GameState::Waiting) {
         if (event->button() == Qt::LeftButton
             && startButtonRect().contains(event->position())) {
@@ -308,10 +387,21 @@ void GameWidget::mousePressEvent(QMouseEvent *event)
         return;
     }
 
-    // 字幕播放期间忽略所有点击。
+    // 2. 开场字幕：忽略所有点击。
     if (m_gameState == GameState::Starting)
         return;
 
+    // 3. 结算界面：只响应“再来一局”。
+    if (m_gameState == GameState::Won
+        || m_gameState == GameState::Lost) {
+        if (event->button() == Qt::LeftButton
+            && restartButtonRect().contains(event->position())) {
+            restartGame();
+        }
+        return;
+    }
+
+    // 4. Playing
     //1.右键取消卡片选择
     if (event->button() == Qt::RightButton) {
         m_selectedCard = -1;
@@ -368,6 +458,8 @@ void GameWidget::mousePressEvent(QMouseEvent *event)
                 plant.kind = static_cast<PlantKind>(cardIndex);
                 plant.row = row;
                 plant.col = col;
+                plant.maxHp = plantMaxHp(plant.kind);
+                plant.hp = plant.maxHp;
 
                 if (plant.kind == PlantKind::Sunflower) {
                     plant.actionTimer = kSunflowerFirstDelay;
@@ -522,10 +614,7 @@ QPointF GameWidget::cellCenter(int row, int col) const
 // 检查棋盘上是否已经有植物占据目标格子。
 bool GameWidget::hasPlantAt(int row, int col) const
 {
-    for (const PlantState &plant : std::as_const(m_plants)) {
-        if (plant.row == row && plant.col == col)
-            return true;
-    }
+    return plantIndexAt(row, col) >= 0;
 
     return false;
 }
@@ -567,7 +656,7 @@ void GameWidget::onFrame()
         static_cast<double>(m_frameClock.restart()) / 1000.0,
         0.05);
 
-    // 1. 等待界面：游戏时间不走。
+    // 1. 等待：游戏时间不走。
     if (m_gameState == GameState::Waiting)
         return;
 
@@ -579,14 +668,20 @@ void GameWidget::onFrame()
             kIntroCaptionDuration * kIntroCaptionCount) {
             m_introTimer = 0.0;
             m_gameState = GameState::Playing;
+            prepareLevel();
         }
 
         update();
         return;
     }
 
+    // 3. Won / Lost 状态冻结整个游戏。
+    if (m_gameState != GameState::Playing)
+        return;
+
     bool changed = false;
 
+    // Playing
     // 1. 卡片冷却。
     for (int i = 0; i < 3; ++i) {
         if (m_cardCooldown[i] > 0.0) {
@@ -614,13 +709,22 @@ void GameWidget::onFrame()
 
     // 4. 推进已经发射的豌豆。
     updatePeas(dt);
-
     updateHitEffects(dt);
     // 5. 推进僵尸生成与移动。
     if (updateZombies(dt))
         changed = true;
 
-    // 6. 有状态变化或场上存在活动对象时重绘一次。
+    // 6.游戏末尾
+    if (m_gameState == GameState::Playing
+        && m_levelTime >= kLevelDuration
+        && m_nextSpawnIndex >= m_spawnEvents.size()
+        && m_zombies.isEmpty()) {
+        m_gameState = GameState::Won;
+        m_waveBannerTimer = 0.0;
+        changed = true;
+    }
+
+    // 7. 有状态变化或场上存在活动对象时重绘一次。
     if (changed
         || !m_suns.isEmpty()
         || !m_plants.isEmpty()
@@ -809,21 +913,31 @@ void GameWidget::setZombieMovie(ZombieState &zombie,
     zombie.movie = createZombieMovie(path, repeat);
 }
 
-void GameWidget::spawnZombie()
+void GameWidget::spawnZombie(ZombieKind kind)
 {
     ZombieState zombie;
 
+    zombie.kind = kind;
     zombie.row = static_cast<int>(
         QRandomGenerator::global()->bounded(kRows));
     zombie.x = kBoardX + kBoardWidth + 45.0;
-    zombie.hp = kZombieHp;
-    zombie.maxHp = kZombieHp;
-    zombie.speed = kZombieSpeed;
+
+    if (kind == ZombieKind::Cone) {
+        zombie.hp = kConeZombieHp;
+        zombie.speed = kConeZombieSpeed;
+    } else {
+        zombie.hp = kNormalZombieHp;
+        zombie.speed = kNormalZombieSpeed;
+    }
+
+    zombie.maxHp = zombie.hp;
 
     zombie.mode = ZombieMode::Walking;
     zombie.stateTimer = 0.0;
+    zombie.targetCol = -1;
+
     zombie.movie = createZombieMovie(
-        QStringLiteral(":/assets/zombie_normal_walk.gif"),
+        zombieWalkPath(kind),
         true);
 
     m_zombies.push_back(zombie);
@@ -833,37 +947,85 @@ bool GameWidget::updateZombies(double dt)
 {
     bool changed = false;
 
-    m_zombieSpawnTimer -= dt;
+    // 1. 推进关卡时间。
+    m_levelTime += dt;
+    changed = true;
 
-    if (m_zombieSpawnTimer <= 0.0) {
-        spawnZombie();
-        m_zombieSpawnTimer = kZombieSpawnInterval;
+    // 2. 波次提示计时。
+    m_waveBannerTimer = qMax(0.0, m_waveBannerTimer - dt);
+
+    while (m_nextWaveNoticeIndex < kWaveCount
+           && m_levelTime >= kWaves[m_nextWaveNoticeIndex].startTime) {
+        ++m_currentWave;
+        m_waveBannerTimer = kWaveBannerDuration;
+        ++m_nextWaveNoticeIndex;
         changed = true;
     }
 
+    // 3. 到时间就按事件表生成一只僵尸。
+    while (m_nextSpawnIndex < m_spawnEvents.size()
+           && m_levelTime >= m_spawnEvents[m_nextSpawnIndex].time) {
+        const SpawnEvent &event =
+            m_spawnEvents[m_nextSpawnIndex];
+
+        spawnZombie(event.kind);
+        ++m_nextSpawnIndex;
+        changed = true;
+    }
+    // 4. 更新所有僵尸的状态。
     for (int i = m_zombies.size() - 1; i >= 0; --i) {
         ZombieState &zombie = m_zombies[i];
 
-        // 1. Hit：暂停移动，等待受击动画播完。
+        // 4.1 Hit：受击暂停，计时结束后恢复行走。
         if (zombie.mode == ZombieMode::Hit) {
             zombie.stateTimer += dt;
 
             if (zombie.stateTimer >= kZombieHitDuration) {
                 zombie.mode = ZombieMode::Walking;
                 zombie.stateTimer = 0.0;
+                zombie.targetCol = -1;
 
-                setZombieMovie(
-                    zombie,
-                    QStringLiteral(":/assets/zombie_normal_walk.gif"),
-                    true);
+                setZombieMovie(zombie, zombieWalkPath(zombie.kind), true);
+                changed = true;
+            }
+            continue;
+        }
 
+        // 4.2 Eating：寻找目标并定时咬植物。
+        if (zombie.mode == ZombieMode::Eating) {
+            const int plantIndex =
+                plantIndexAt(zombie.row, zombie.targetCol);
+
+            // 植物已经被其他僵尸吃掉，恢复行走。
+            if (plantIndex < 0) {
+                zombie.mode = ZombieMode::Walking;
+                zombie.targetCol = -1;
+                zombie.stateTimer = 0.0;
+
+                setZombieMovie(zombie, zombieWalkPath(zombie.kind), true);
+                changed = true;
+
+                continue;
+            }
+
+            zombie.stateTimer -= dt;
+
+            if (zombie.stateTimer <= 0.0) {
+                PlantState &plant = m_plants[plantIndex];
+
+                plant.hp = qMax(0.0, plant.hp - kZombieBiteDamage);
+
+                if (plant.kind == PlantKind::Wallnut && plant.hp > 0.0)
+                    updateWallnutStage(plant);
+
+                zombie.stateTimer += kZombieBiteInterval;
                 changed = true;
             }
 
             continue;
         }
 
-        // 2. Dying：暂停移动，死亡动画播完后移除。
+        // 4.3 Dying：死亡动画结束，移除僵尸。
         if (zombie.mode == ZombieMode::Dying) {
             zombie.stateTimer += dt;
 
@@ -880,19 +1042,26 @@ bool GameWidget::updateZombies(double dt)
             continue;
         }
 
-        // 3. Walking：向左移动，离场后移除。
+        // 4.4 Walking：先移动一步，再检查是否遇到同行植物。
         zombie.x -= zombie.speed * dt;
 
-        if (zombie.x < kBoardX - kZombieRemoveMargin) {
-            if (zombie.movie) {
-                zombie.movie->stop();
-                zombie.movie->deleteLater();
-            }
+        const int targetCol = findPlantInFront(zombie);
 
-            m_zombies.removeAt(i);
+        if (targetCol >= 0) {
+            startZombieEating(zombie, targetCol);
             changed = true;
+            continue;
+        }
+
+        if (zombie.x < kLoseLineX) {
+            m_gameState = GameState::Lost;
+            m_waveBannerTimer = 0.0;
+            return true;
         }
     }
+
+    // 5. 所有僵尸更新完后，统一清理被吃掉的植物。
+    removeDeadPlants();
 
     return changed;
 }
@@ -910,8 +1079,11 @@ void GameWidget::drawZombies(QPainter &painter)
         }
 
         // 非死亡状态取不到动画帧时，使用行走静态帧兜底。
-        if (image.isNull() && zombie.mode != ZombieMode::Dying)
-            image = m_zombieWalkFallback;
+        if (image.isNull() && zombie.mode != ZombieMode::Dying) {
+            image = zombie.kind == ZombieKind::Cone
+                        ? m_zombieConeWalkFallback
+                        : m_zombieWalkFallback;
+        }
 
         if (image.isNull())
             continue;
@@ -1188,4 +1360,445 @@ void GameWidget::drawHitEffects(QPainter &painter)
 
         painter.restore();
     }
+}
+
+int GameWidget::plantIndexAt(int row, int col) const
+{
+    for (int i = 0; i < m_plants.size(); ++i) {
+        const PlantState &plant = m_plants.at(i);
+
+        if (plant.row == row && plant.col == col)
+            return i;
+    }
+
+    return -1;
+}
+
+int GameWidget::findPlantInFront(const ZombieState &zombie) const
+{
+    int bestCol = -1;
+    double bestX = -1.0e9;
+
+    for (const PlantState &plant : std::as_const(m_plants)) {
+        if (plant.row != zombie.row || plant.hp <= 0.0)
+            continue;
+
+        const double plantX = cellCenter(plant.row, plant.col).x();
+        const double distance = zombie.x - plantX;
+
+        // 僵尸中心在植物右侧 EatReach 范围内，允许少量重叠误差。
+        if (distance >= -12.0 && distance <= kZombieEatReach) {
+            // 多个植物同时在范围内时，先啃最靠右、先遇到的那株。
+            if (plantX > bestX) {
+                bestX = plantX;
+                bestCol = plant.col;
+            }
+        }
+    }
+
+    return bestCol;
+}
+
+void GameWidget::startZombieEating(ZombieState &zombie, int targetCol)
+{
+    zombie.mode = ZombieMode::Eating;
+    zombie.targetCol = targetCol;
+    zombie.stateTimer = 0.0;
+
+    setZombieMovie(
+        zombie,
+        zombieEatPath(zombie.kind),
+        true);
+}
+
+void GameWidget::removeDeadPlants()
+{
+    for (int i = m_plants.size() - 1; i >= 0; --i) {
+        PlantState &plant = m_plants[i];
+
+        if (plant.hp > 0.0)
+            continue;
+
+        if (plant.movie) {
+            plant.movie->stop();
+            plant.movie->deleteLater();
+        }
+
+        m_plants.removeAt(i);
+    }
+}
+
+void GameWidget::updateWallnutStage(PlantState &plant)
+{
+    if (plant.kind != PlantKind::Wallnut)
+        return;
+
+    if (plant.maxHp <= 0.0)
+        return;
+
+    const double ratio = plant.hp / plant.maxHp;
+
+    int newStage = 0;
+
+    if (ratio <= 1.0 / 3.0) {
+        newStage = 2;
+    } else if (ratio <= 2.0 / 3.0) {
+        newStage = 1;
+    }
+
+    // 阶段没有变化时不要重启动画。
+    if (newStage == plant.damageStage)
+        return;
+
+    plant.damageStage = newStage;
+
+    if (plant.movie) {
+        plant.movie->stop();
+        plant.movie->deleteLater();
+    }
+
+    plant.movie = createPlantMovie(PlantKind::Wallnut, newStage);
+}
+
+QString GameWidget::zombieWalkPath(ZombieKind kind) const
+{
+    if (kind == ZombieKind::Cone) {
+        return QStringLiteral(
+            ":/assets/zombie_cone_walk.gif");
+    }
+
+    return QStringLiteral(
+        ":/assets/zombie_normal_walk.gif");
+}
+
+QString GameWidget::zombieEatPath(ZombieKind kind) const
+{
+    if (kind == ZombieKind::Cone) {
+        return QStringLiteral(
+            ":/assets/zombie_cone_eat.gif");
+    }
+
+    return QStringLiteral(
+        ":/assets/zombie_normal_eat.gif");
+}
+
+void GameWidget::prepareLevel()
+{
+    m_spawnEvents.clear();
+
+    m_nextSpawnIndex = 0;
+    m_nextWaveNoticeIndex = 0;
+    m_currentWave = 0;
+    m_levelTime = 0.0;
+    m_waveBannerTimer = 0.0;
+
+    for (int waveIndex = 0; waveIndex < kWaveCount; ++waveIndex) {
+        const WaveDef &wave = kWaves[waveIndex];
+
+        int normalLeft = wave.normalCount;
+        int coneLeft = wave.coneCount;
+        const int total = normalLeft + coneLeft;
+
+        for (int i = 0; i < total; ++i) {
+            // 普通和路障交替生成；某一种用完后就生成剩下的种类。
+            const bool spawnCone =
+                coneLeft > 0
+                && (i % 2 == 1 || normalLeft == 0);
+
+            SpawnEvent event;
+            event.time = wave.startTime + i * wave.spawnGap;
+
+            if (spawnCone) {
+                event.kind = ZombieKind::Cone;
+                --coneLeft;
+            } else {
+                event.kind = ZombieKind::Normal;
+                --normalLeft;
+            }
+
+            m_spawnEvents.push_back(event);
+        }
+    }
+
+    // 按实际生成时间排序。
+    std::sort(m_spawnEvents.begin(), m_spawnEvents.end(),
+              [](const SpawnEvent &a, const SpawnEvent &b) {
+                  return a.time < b.time;
+              });
+}
+void GameWidget::drawWaveHud(QPainter &painter)
+{
+    painter.save();
+
+    // 1. 右上角进度面板。
+    const QRectF panel(632.0, 8.0, 318.0, 62.0);
+
+    painter.setPen(QPen(QColor(255, 255, 255, 42), 1.0));
+    painter.setBrush(QColor(20, 47, 36, 215));
+    painter.drawRoundedRect(panel, 12.0, 12.0);
+
+    const double progress = qBound(
+        0.0,
+        m_levelTime / kLevelDuration,
+        1.0);
+
+    QFont titleFont(QStringLiteral("Microsoft YaHei UI"));
+    titleFont.setPixelSize(13);
+    titleFont.setBold(true);
+    painter.setFont(titleFont);
+
+    painter.setPen(QColor(239, 248, 230));
+    painter.drawText(QRectF(panel.x() + 14.0,
+                            panel.y() + 7.0,
+                            180.0,
+                            20.0),
+                     Qt::AlignLeft | Qt::AlignVCenter,
+                     QStringLiteral("僵尸进度 %1%")
+                         .arg(qRound(progress * 100.0)));
+
+    painter.setPen(QColor(199, 224, 196));
+    painter.drawText(QRectF(panel.x() + 188.0,
+                            panel.y() + 7.0,
+                            panel.width() - 202.0,
+                            20.0),
+                     Qt::AlignRight | Qt::AlignVCenter,
+                     QStringLiteral("第 %1 / %2 波")
+                         .arg(m_currentWave)
+                         .arg(kWaveCount));
+
+    const QRectF track(panel.x() + 14.0,
+                       panel.y() + 34.0,
+                       panel.width() - 28.0,
+                       12.0);
+
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(QColor(7, 29, 21, 175));
+    painter.drawRoundedRect(track, 6.0, 6.0);
+
+    if (progress > 0.005) {
+        QLinearGradient fill(track.topLeft(), track.topRight());
+        fill.setColorAt(0.0, QColor(247, 170, 60));
+        fill.setColorAt(1.0, QColor(161, 219, 86));
+
+        painter.setBrush(fill);
+        painter.drawRoundedRect(
+            QRectF(track.x(),
+                   track.y(),
+                   track.width() * progress,
+                   track.height()),
+            6.0, 6.0);
+    }
+
+    // 2. 新波次提示图片。
+    if (m_waveBannerTimer > 0.0 && !m_waveWarning.isNull()) {
+        const double opacity =
+            qBound(0.0, m_waveBannerTimer / 0.35, 1.0);
+
+        const double bannerWidth = 420.0;
+        const double bannerHeight =
+            bannerWidth * m_waveWarning.height()
+            / m_waveWarning.width();
+
+        const QRectF target((this->width() - bannerWidth) / 2.0,
+                            116.0,
+                            bannerWidth,
+                            bannerHeight);
+
+        painter.setOpacity(opacity);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+        painter.drawPixmap(target,
+                           m_waveWarning,
+                           QRectF(m_waveWarning.rect()));
+    }
+
+    painter.restore();
+}
+
+void GameWidget::cleanupDynamicObjects()
+{
+    for (PlantState &plant : m_plants) {
+        if (plant.movie) {
+            plant.movie->stop();
+            plant.movie->deleteLater();
+        }
+    }
+
+    for (ZombieState &zombie : m_zombies) {
+        if (zombie.movie) {
+            zombie.movie->stop();
+            zombie.movie->deleteLater();
+        }
+    }
+
+    m_plants.clear();
+    m_zombies.clear();
+    m_peas.clear();
+    m_suns.clear();
+    m_hitEffects.clear();
+}
+
+void GameWidget::restartGame()
+{
+    cleanupDynamicObjects();
+
+    m_spawnEvents.clear();
+
+    m_sun = 150;
+    m_selectedCard = -1;
+    m_hoverRow = -1;
+    m_hoverCol = -1;
+    m_selectedRow = -1;
+    m_selectedCol = -1;
+
+    for (int i = 0; i < 3; ++i)
+        m_cardCooldown[i] = 0.0;
+
+    m_skySunTimer = 3.0;
+    m_introTimer = 0.0;
+
+    m_gameState = GameState::Playing;
+    prepareLevel();
+
+    m_frameClock.restart();
+    update();
+}
+
+QRectF GameWidget::restartButtonRect() const
+{
+    return QRectF(kRestartButtonX,
+                  kRestartButtonY,
+                  kRestartButtonWidth,
+                  kRestartButtonHeight);
+}
+
+void GameWidget::drawResultOverlay(QPainter &painter)
+{
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+
+    // 1. 半透明遮罩。
+    painter.fillRect(rect(), QColor(7, 23, 17, 170));
+
+    // 2. 结算面板。
+    const QRectF panel(230.0, 84.0, 500.0, 616.0);
+
+    painter.setPen(QPen(QColor(255, 224, 132, 150), 2.0));
+    painter.setBrush(QColor(22, 57, 43, 248));
+    painter.drawRoundedRect(panel, 24.0, 24.0);
+
+    QFont titleFont(QStringLiteral("Microsoft YaHei UI"));
+    titleFont.setPixelSize(34);
+    titleFont.setBold(true);
+
+    QFont infoFont(QStringLiteral("Microsoft YaHei UI"));
+    infoFont.setPixelSize(16);
+
+    const bool won = (m_gameState == GameState::Won);
+
+    if (won) {
+        // 胜利图片按比例放大，并居中显示在结算面板中。
+        if (!m_victoryImage.isNull()) {
+            const double maxWidth = 440.0;
+            const double maxHeight = 380.0;
+
+            const double scale = qMin(
+                maxWidth / m_victoryImage.width(),
+                maxHeight / m_victoryImage.height());
+
+            const double imageWidth =
+                m_victoryImage.width() * scale;
+            const double imageHeight =
+                m_victoryImage.height() * scale;
+
+            const double centerY = 350.0;
+
+            const QRectF imageTarget(
+                (this->width() - imageWidth) / 2.0,
+                centerY - imageHeight / 2.0,
+                imageWidth,
+                imageHeight);
+
+            painter.drawPixmap(imageTarget,
+                               m_victoryImage,
+                               QRectF(m_victoryImage.rect()));
+        } else {
+            // 图片缺失时的最小兜底。
+            painter.setFont(titleFont);
+            painter.setPen(QColor(242, 255, 195));
+            painter.drawText(QRectF(panel.x() + 30.0,
+                                    300.0,
+                                    panel.width() - 60.0,
+                                    60.0),
+                             Qt::AlignCenter,
+                             QStringLiteral("胜利"));
+        }
+    } else {
+        // 4. 失败字幕图。
+        if (!m_defeatImage.isNull()) {
+            const double imageWidth = 360.0;
+            const double imageHeight =
+                imageWidth * m_defeatImage.height()
+                / m_defeatImage.width();
+
+            const QRectF imageTarget(
+                (this->width() - imageWidth) / 2.0,
+                128.0,
+                imageWidth,
+                imageHeight);
+
+            painter.drawPixmap(imageTarget,
+                               m_defeatImage,
+                               QRectF(m_defeatImage.rect()));
+        } else {
+            painter.setFont(titleFont);
+            painter.setPen(QColor(255, 171, 148));
+            painter.drawText(QRectF(panel.x() + 30.0,
+                                    210.0,
+                                    panel.width() - 60.0,
+                                    60.0),
+                             Qt::AlignCenter,
+                             QStringLiteral("防线失守"));
+        }
+
+        painter.setFont(infoFont);
+        painter.setPen(QColor(224, 236, 214));
+        painter.drawText(QRectF(panel.x() + 40.0,
+                                455.0,
+                                panel.width() - 80.0,
+                                68.0),
+                         Qt::AlignCenter | Qt::TextWordWrap,
+                         QStringLiteral("僵尸已经突破草坪左侧。\n"
+                                        "点击下方按钮重新挑战。"));
+    }
+
+    // 5. “再来一局”石头按钮。
+    const QRectF button = restartButtonRect();
+
+    if (!m_startButton.isNull()) {
+        painter.drawPixmap(button,
+                           m_startButton,
+                           QRectF(m_startButton.rect()));
+    } else {
+        painter.setPen(QPen(QColor(40, 48, 67), 2.0));
+        painter.setBrush(QColor(91, 101, 128));
+        painter.drawRoundedRect(button, 10.0, 10.0);
+    }
+
+    QFont buttonFont(QStringLiteral("Microsoft YaHei UI"));
+    buttonFont.setPixelSize(21);
+    buttonFont.setBold(true);
+    painter.setFont(buttonFont);
+
+    painter.setPen(QColor(35, 28, 24, 210));
+    painter.drawText(button.translated(1.5, 2.0),
+                     Qt::AlignCenter,
+                     QStringLiteral("再来一局"));
+
+    painter.setPen(QColor(255, 244, 216));
+    painter.drawText(button,
+                     Qt::AlignCenter,
+                     QStringLiteral("再来一局"));
+
+    painter.restore();
 }

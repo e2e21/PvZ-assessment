@@ -17,7 +17,9 @@ class QTimer;
 enum class GameState {
     Waiting,   // 等待界面
     Starting,  // 播放开场字幕
-    Playing    // 正式游戏
+    Playing,    // 正式游戏
+    Won,       // 胜利结算
+    Lost       // 失败结算
 };
 
 // 植物种类编号与卡片槽位一一对应：0 / 1 / 2
@@ -29,8 +31,14 @@ enum class PlantKind {
 
 enum class ZombieMode {
     Walking,  // 行走
+    Eating,   //啃食植物
     Hit,      // 被打中
     Dying     // 被打死
+};
+
+enum class ZombieKind {
+    Normal = 0,  // 普通僵尸
+    Cone = 1     // 路障僵尸
 };
 
 struct SunToken {
@@ -40,6 +48,8 @@ struct SunToken {
 };
 
 struct ZombieState {
+    ZombieKind kind = ZombieKind::Normal;
+
     int row = 0;
     double x = 0.0;
     double hp = 120.0;
@@ -48,6 +58,7 @@ struct ZombieState {
 
     ZombieMode mode = ZombieMode::Walking;
     double stateTimer = 0.0;
+    int targetCol = -1;
 
     QMovie *movie = nullptr;
 };
@@ -55,6 +66,11 @@ struct ZombieState {
 struct HitEffect {
     QPointF pos;
     double life = 0.16;
+};
+
+struct SpawnEvent {
+    double time = 0.0;
+    ZombieKind kind = ZombieKind::Normal;
 };
 
 struct PeaState {
@@ -69,7 +85,12 @@ struct PlantState {
     PlantKind kind = PlantKind::Sunflower;
     int row = 0;
     int col = 0;
+
+    double hp = 100.0;
+    double maxHp = 100.0;
     double actionTimer = 0.0;
+
+    int damageStage = 0;
     QMovie *movie = nullptr;
 };
 
@@ -92,27 +113,71 @@ private slots:
     void onFrame();
 
 private:
-    // 坐标与命中判断
+    // 坐标、矩形与命中判断
     bool cellAt(const QPointF &position, int &row, int &col) const;
     QPointF cellCenter(int row, int col) const;
     QRectF cardRect(int index) const;
     int cardAt(const QPointF &position) const;
     bool hasPlantAt(int row, int col) const;
+    int sunAt(const QPointF &position) const;
+    QRectF startButtonRect() const;
 
-    // 绘制辅助函数
+    // 绘制
+    void drawWaitingScreen(QPainter &painter);
+    void drawIntroCaption(QPainter &painter);
     void drawTopBar(QPainter &painter);
     void drawPlants(QPainter &painter);
     void drawSuns(QPainter &painter);
+    void drawPeas(QPainter &painter);
     void drawZombies(QPainter &painter);
     void drawHitEffects(QPainter &painter);
 
-    // 图像资源
+    // 每帧更新
+    void updatePlants(double dt);
+    void updateSuns(double dt);
+    void updatePeas(double dt);
+    bool updateZombies(double dt);
+    void updateHitEffects(double dt);
+
+    // 阳光与植物动作
+    void spawnSkySun();
+    void spawnSunFromPlant(const PlantState &plant);
+    void collectSun(int index);
+    QMovie *createPlantMovie(PlantKind kind, int stage = 0);
+    void spawnPea(const PlantState &plant);
+    bool hasZombieAhead(const PlantState &plant) const;
+    void removeDeadPlants();
+    int plantIndexAt(int row, int col) const;
+    void updateWallnutStage(PlantState &plant);
+
+    // 僵尸动作
+    QString zombieWalkPath(ZombieKind kind) const;
+    QString zombieEatPath(ZombieKind kind) const;
+
+    void spawnZombie(ZombieKind kind);
+    QMovie *createZombieMovie(const QString &path, bool repeat);
+    void setZombieMovie(ZombieState &zombie,
+                        const QString &path,
+                        bool repeat);
+    void startZombieHit(ZombieState &zombie);
+    void startZombieDeath(ZombieState &zombie);
+    void damageZombie(int index, int damage, const QPointF &hitPos);
+    void startZombieEating(ZombieState &zombie, int targetCol);
+    int findPlantInFront(const ZombieState &zombie) const;
+
+    //波次
+    void prepareLevel();
+    void drawWaveHud(QPainter &painter);
+
+    // 基础图片资源
     QPixmap m_background;
     QPixmap m_shop;
     QPixmap m_cards[3];
     QPixmap m_plantSprites[3];
+    QPixmap m_victoryImage;
+    QPixmap m_defeatImage;
 
-    // 棋盘与交互状态
+    // 棋盘、阳光和鼠标状态
     QVector<PlantState> m_plants;
     int m_sun = 150;
 
@@ -124,63 +189,49 @@ private:
 
     int m_selectedCard = -1;
 
-    // 帧循环与卡片冷却。
+    // 帧循环与卡片冷却
     QTimer *m_frameTimer = nullptr;
     QElapsedTimer m_frameClock;
-    double m_cardCooldown[3] = { 0.0, 0.0, 0.0 };
+    double m_cardCooldown[3] = {0.0, 0.0, 0.0};
 
-    void updatePlants(double dt);
-    void updateSuns(double dt);
-    void spawnSkySun();
-    void spawnSunFromPlant(const PlantState &plant);
-    int sunAt(const QPointF &position) const;
-    void collectSun(int index);
+    // 阳光状态
     QVector<SunToken> m_suns;
     double m_skySunTimer = 3.0;
     QMovie *m_sunMovie = nullptr;
 
-    QMovie *createPlantMovie(PlantKind kind);
-
     // 僵尸系统
-    bool updateZombies(double dt);
-    void spawnZombie();
-
-    QMovie *createZombieMovie(const QString &path, bool repeat);
-    void setZombieMovie(ZombieState &zombie,
-                        const QString &path,
-                        bool repeat);
-
-    void startZombieHit(ZombieState &zombie);
-    void startZombieDeath(ZombieState &zombie);
-    void damageZombie(int index, int damage, const QPointF &hitPos);
-
     QVector<ZombieState> m_zombies;
     QPixmap m_zombieWalkFallback;
-    double m_zombieSpawnTimer = 2.0;
+    QVector<SpawnEvent> m_spawnEvents;
+    int m_nextSpawnIndex = 0;
+
+    double m_levelTime = 0.0;
+
+    int m_nextWaveNoticeIndex = 0;
+    int m_currentWave = 0;
+    double m_waveBannerTimer = 0.0;
+
+    QPixmap m_waveWarning;
+    QPixmap m_zombieConeWalkFallback;
 
     // 豌豆与命中特效
-    void drawPeas(QPainter &painter);
-    void updatePeas(double dt);
-    void spawnPea(const PlantState &plant);
-    bool hasZombieAhead(const PlantState &plant) const;
-    void updateHitEffects(double dt);
-
     QPixmap m_peaSprite;
     QPixmap m_peaHitSprite;
     QVector<PeaState> m_peas;
     QVector<HitEffect> m_hitEffects;
 
-    QRectF startButtonRect() const;
-    void drawWaitingScreen(QPainter &painter);
-    void drawIntroCaption(QPainter &painter);
-
-    // 开场界面状态与素材。
+    // 开场界面与素材
     GameState m_gameState = GameState::Waiting;
     double m_introTimer = 0.0;
-
     QPixmap m_waitBackground;
     QPixmap m_startButton;
     QPixmap m_introCaptions[3];
+
+    QRectF restartButtonRect() const;
+    void drawResultOverlay(QPainter &painter);
+    void restartGame();
+    void cleanupDynamicObjects();
+
 };
 
 #endif // GAMEWIDGET_H
