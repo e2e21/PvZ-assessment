@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.19)
 project(PvZQt LANGUAGES CXX)
 
 find_package(Qt6 6.5 REQUIRED COMPONENTS Core Widgets)
+find_package(Qt6 6.5 QUIET COMPONENTS Multimedia)
 
 qt_standard_project_setup()
 
@@ -16,6 +17,8 @@ qt_add_executable(PvZQt
     gamewidget.cpp
     gamewidget.h
     resources.qrc
+    soundmanager.h
+    soundmanager.cpp
 )
 
 target_link_libraries(PvZQt
@@ -23,6 +26,10 @@ target_link_libraries(PvZQt
         Qt::Core
         Qt::Widgets
 )
+if(TARGET Qt6::Multimedia)
+    target_link_libraries(PvZQt PRIVATE Qt6::Multimedia)
+    target_compile_definitions(PvZQt PRIVATE HAS_QT_MULTIMEDIA=1)
+endif()
 
 install(TARGETS PvZQt
     BUNDLE DESTINATION .

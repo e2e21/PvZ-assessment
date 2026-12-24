@@ -45,6 +45,18 @@ constexpr int kCellHeight = 126;
 constexpr int kBoardWidth = kCols * kCellWidth;
 constexpr int kBoardHeight = kRows * kCellHeight;
 
+/* ---------------- 铲子槽 ---------------- */
+
+constexpr double kShovelX = 456.0;
+constexpr double kShovelY = 8.0;
+constexpr double kShovelWidth = 70.0;
+constexpr double kShovelHeight = 72.0;
+
+constexpr double kShovelIconX = 460.0;
+constexpr double kShovelIconY = 10.0;
+constexpr double kShovelIconWidth = 62.0;
+constexpr double kShovelIconHeight = 67.0;
+
 // 植物卡片的共同布局参数
 constexpr double kCardFirstX = 141.0;
 constexpr double kCardY = 10.0;
@@ -181,6 +193,10 @@ GameWidget::GameWidget(QWidget *parent)
     // 2. 加载场景与界面素材
     m_background.load(QStringLiteral(":/assets/game_background.png"));
     m_shop.load(QStringLiteral(":/assets/plant_shop.png"));
+    m_shovelBank.load(
+        QStringLiteral(":/assets/shovel_bank.png"));
+    m_shovel.load(
+        QStringLiteral(":/assets/shovel.png"));
 
     m_cards[0].load(QStringLiteral(":/assets/card_sunflower.png"));
     m_cards[1].load(QStringLiteral(":/assets/card_peashooter.png"));
@@ -416,9 +432,10 @@ void GameWidget::mousePressEvent(QMouseEvent *event)
     }
 
     // 4. Playing
-    //1.右键取消卡片选择
+    //1.右键同时取消卡片和铲子选择
     if (event->button() == Qt::RightButton) {
         m_selectedCard = -1;
+        m_shovelSelected = false;
         update();
         return;
     }
@@ -446,22 +463,50 @@ void GameWidget::mousePressEvent(QMouseEvent *event)
         const bool affordable = m_sun >= kCardCosts[clickedCard];
 
         if (!cooling && affordable) {
-            // 再次点击同一张卡取消选择，否则切换到新卡片。
+            // 再次点击同一张卡取消选择/选中新卡
             m_selectedCard = (m_selectedCard == clickedCard)
                                  ? -1
                                  : clickedCard;
+            //退出铲子模式
+            m_shovelSelected = false;
+
             update();
         }
 
         return;
     }
 
-    //5. 没点中卡片，再按原来的逻辑处理草坪格子
+    // 5. 点击铲子槽：切换铲子模式。
+    if (shovelRect().contains(event->position())) {
+        m_shovelSelected = !m_shovelSelected;
+
+        if (m_shovelSelected)
+            m_selectedCard = -1;
+
+        update();
+        return;
+    }
+
+    // 6. 没点中卡片，再处理草坪格子
     int row = -1;
     int col = -1;
 
     if (cellAt(event->position(), row, col)) {
-        // 5.1 手里有卡片：尝试种植。
+
+        // 6.1 铲子模式：尝试移除该格植物。
+            if (m_shovelSelected) {
+            if (removePlantAt(row, col)) {
+                // 成功移除一株后退出铲子模式。
+                m_shovelSelected = false;
+                m_selectedRow = -1;
+                m_selectedCol = -1;
+            }
+
+            update();
+            return;
+        }
+
+        // 6.2 手里有卡片：尝试种植。
         if (m_selectedCard >= 0) {
             const int cardIndex = m_selectedCard;
             const bool cooling = m_cardCooldown[cardIndex] > 0.0;
@@ -488,6 +533,8 @@ void GameWidget::mousePressEvent(QMouseEvent *event)
                 m_cardCooldown[cardIndex] =
                     kCardCooldownSeconds[cardIndex];
 
+                m_sound.playPlant();
+
                 m_selectedCard = -1;
                 m_selectedRow = -1;
                 m_selectedCol = -1;
@@ -497,11 +544,10 @@ void GameWidget::mousePressEvent(QMouseEvent *event)
             return;
         }
 
-        // 5.2 手里没卡片：保留原来的格子点击测试。
+        // 6.3 没有工具时保留格子点击测试
         m_selectedRow = row;
         m_selectedCol = col;
     } else {
-        // 5.3 点击棋盘外：清除选中格。
         m_selectedRow = -1;
         m_selectedCol = -1;
     }
@@ -600,6 +646,7 @@ void GameWidget::drawTopBar(QPainter &painter)
             painter.drawRect(target);
         }
     }
+    drawShovelSlot(painter);
 
     // 3. 商店栏左侧银色纸条上的阳光数字。
     painter.setFont(sunFont);
@@ -697,6 +744,7 @@ void GameWidget::onFrame()
             m_introTimer = 0.0;
             m_gameState = GameState::Playing;
             prepareLevel();
+            m_sound.startGameMusic();
         }
 
         update();
@@ -753,6 +801,7 @@ void GameWidget::onFrame()
         m_gameState = GameState::Won;
         m_waveBannerTimer = 0.0;
         changed = true;
+        m_sound.stopGameMusic();
     }
 
     // 7. 有状态变化或场上存在活动对象时重绘一次。
@@ -878,6 +927,7 @@ void GameWidget::collectSun(int index)
 
     m_sun += kSunValue;
     m_suns.removeAt(index);
+    m_sound.playCollect();
 }
 
 void GameWidget::drawSuns(QPainter &painter)
@@ -1087,6 +1137,7 @@ bool GameWidget::updateZombies(double dt)
         if (zombie.x < kLoseLineX) {
             m_gameState = GameState::Lost;
             m_waveBannerTimer = 0.0;
+            m_sound.stopGameMusic();
             return true;
         }
     }
@@ -1346,6 +1397,8 @@ void GameWidget::damageZombie(int index,
     effect.pos = hitPos;
     effect.life = kPeaHitEffectLife;
     m_hitEffects.push_back(effect);
+
+    m_sound.playHit();
 
     if (zombie.hp <= 0.0) {
         startZombieDeath(zombie);
@@ -1689,11 +1742,13 @@ void GameWidget::restartGame()
 
     m_gameState = GameState::Playing;
     prepareLevel();
+    m_sound.startGameMusic();
 
     m_frameClock.restart();
     update();
 
     m_paused = false;
+    m_shovelSelected = false;
 }
 
 QRectF GameWidget::restartButtonRect() const
@@ -1844,6 +1899,8 @@ void GameWidget::togglePause()
     m_paused = !m_paused;
 
     setAnimationsPaused(m_paused);
+    m_sound.setPaused(m_paused);
+
     m_frameClock.restart();
     update();
 }
@@ -1908,4 +1965,64 @@ void GameWidget::drawPauseOverlay(QPainter &painter)
                      QStringLiteral("按空格键或 P 继续\n"
                                     "也可以左键点击任意位置"));
     painter.restore();
+}
+
+QRectF GameWidget::shovelRect() const
+{
+    return QRectF(kShovelX,
+                  kShovelY,
+                  kShovelWidth,
+                  kShovelHeight);
+}
+
+void GameWidget::drawShovelSlot(QPainter &painter)
+{
+    const QRectF slot = shovelRect();
+
+    // 1. 铲子槽底图。
+    if (!m_shovelBank.isNull()) {
+        painter.drawPixmap(slot.topLeft(), m_shovelBank);
+    } else {
+        painter.setPen(QPen(QColor(78, 55, 34), 2.0));
+        painter.setBrush(QColor(112, 77, 45));
+        painter.drawRoundedRect(slot, 10.0, 10.0);
+    }
+
+    // 2. 铲子图标。
+    if (!m_shovel.isNull()) {
+        const QRectF icon(kShovelIconX,
+                          kShovelIconY,
+                          kShovelIconWidth,
+                          kShovelIconHeight);
+
+        painter.drawPixmap(icon,
+                           m_shovel,
+                           QRectF(m_shovel.rect()));
+    }
+
+    // 3. 铲子选中高亮。
+    if (m_shovelSelected) {
+        painter.setPen(QPen(QColor(255, 224, 73), 3.0));
+        painter.setBrush(QColor(255, 244, 160, 48));
+        painter.drawRoundedRect(slot.adjusted(1.5, 1.5, -1.5, -1.5),
+                                10.0, 10.0);
+    }
+}
+
+bool GameWidget::removePlantAt(int row, int col)
+{
+    const int plantIndex = plantIndexAt(row, col);
+
+    if (plantIndex < 0)
+        return false;
+
+    PlantState &plant = m_plants[plantIndex];
+
+    if (plant.movie) {
+        plant.movie->stop();
+        plant.movie->deleteLater();
+    }
+
+    m_plants.removeAt(plantIndex);
+    return true;
 }

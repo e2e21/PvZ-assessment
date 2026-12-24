@@ -22,6 +22,9 @@
         <file alias="wave_warning.png">assets/wave_warning.png</file>
         <file alias="victory_trophy.png">assets/victory_trophy.png</file>
         <file alias="defeat_brain.png">assets/defeat_brain.png</file>
+        <file alias="shovel_bank.png">assets/shovel_bank.png</file>
+        <file alias="shovel.png">assets/shovel.png</file>
+
 
         <file alias="zombie_normal_walk.gif">assets/zombie_normal_walk.gif</file>
         <file alias="zombie_normal_hit.gif">assets/zombie_normal_hit.gif</file>
@@ -29,5 +32,10 @@
         <file alias="zombie_normal_eat.gif">assets/zombie_normal_eat.gif</file>
         <file alias="zombie_cone_walk.gif">assets/zombie_cone_walk.gif</file>
         <file alias="zombie_cone_eat.gif">assets/zombie_cone_eat.gif</file>
+
+<file alias="bgm_game.wav">assets/bgm_game.wav</file>
+<file alias="sfx_collect.wav">assets/sfx_collect.wav</file>
+<file alias="sfx_plant.wav">assets/sfx_plant.wav</file>
+<file alias="sfx_hit.wav">assets/sfx_hit.wav</file>
     </qresource>
 </RCC>

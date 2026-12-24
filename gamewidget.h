@@ -7,6 +7,9 @@
 #include <QVector>
 #include <QWidget>
 
+#include "soundmanager.h"
+
+
 class QEvent;
 class QKeyEvent;
 class QMouseEvent;
@@ -115,6 +118,9 @@ private slots:
     void onFrame();
 
 private:
+
+    SoundManager m_sound;
+
     // 坐标、矩形与命中判断
     bool cellAt(const QPointF &position, int &row, int &col) const;
     QPointF cellCenter(int row, int col) const;
@@ -123,6 +129,7 @@ private:
     bool hasPlantAt(int row, int col) const;
     int sunAt(const QPointF &position) const;
     QRectF startButtonRect() const;
+    QRectF shovelRect() const;
 
     // 绘制
     void drawWaitingScreen(QPainter &painter);
@@ -133,6 +140,7 @@ private:
     void drawPeas(QPainter &painter);
     void drawZombies(QPainter &painter);
     void drawHitEffects(QPainter &painter);
+    void drawShovelSlot(QPainter &painter);
 
     // 每帧更新
     void updatePlants(double dt);
@@ -155,6 +163,7 @@ private:
     void removeDeadPlants();
     int plantIndexAt(int row, int col) const;
     void updateWallnutStage(PlantState &plant);
+    bool removePlantAt(int row, int col);
 
     // 僵尸动作
     QString zombieWalkPath(ZombieKind kind) const;
@@ -182,6 +191,8 @@ private:
     QPixmap m_plantSprites[3];
     QPixmap m_victoryImage;
     QPixmap m_defeatImage;
+    QPixmap m_shovelBank;
+    QPixmap m_shovel;
 
     // 棋盘、阳光和鼠标状态
     QVector<PlantState> m_plants;
@@ -230,6 +241,7 @@ private:
     GameState m_gameState = GameState::Waiting;
     bool m_paused = false;
     double m_introTimer = 0.0;
+    bool m_shovelSelected = false;
 
     QPixmap m_waitBackground;
     QPixmap m_startButton;
