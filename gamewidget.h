@@ -8,6 +8,7 @@
 #include <QWidget>
 
 class QEvent;
+class QKeyEvent;
 class QMouseEvent;
 class QMovie;
 class QPaintEvent;
@@ -107,6 +108,7 @@ protected:
     void mouseMoveEvent(QMouseEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
     void leaveEvent(QEvent *event) override;
+    void keyPressEvent(QKeyEvent *event) override;
 
 private slots:
     // 帧循环：推进卡牌冷却等时间状态
@@ -138,6 +140,10 @@ private:
     void updatePeas(double dt);
     bool updateZombies(double dt);
     void updateHitEffects(double dt);
+
+    void togglePause();
+    void setAnimationsPaused(bool paused);
+    void drawPauseOverlay(QPainter &painter);
 
     // 阳光与植物动作
     void spawnSkySun();
@@ -222,7 +228,9 @@ private:
 
     // 开场界面与素材
     GameState m_gameState = GameState::Waiting;
+    bool m_paused = false;
     double m_introTimer = 0.0;
+
     QPixmap m_waitBackground;
     QPixmap m_startButton;
     QPixmap m_introCaptions[3];

@@ -3,6 +3,7 @@
 #include <QColor>
 #include <QEvent>
 #include <QFont>
+#include <QKeyEvent>
 #include <QMouseEvent>
 #include <QMovie>
 #include <QPainter>
@@ -294,8 +295,12 @@ void GameWidget::paintEvent(QPaintEvent *event)
     drawSuns(painter);
     drawTopBar(painter);
 
-    if (m_gameState == GameState::Playing)
+    if (m_gameState == GameState::Playing){
         drawWaveHud(painter);
+        if (m_paused)
+            drawPauseOverlay(painter);
+    }
+
 
     // 4. Starting 阶段在草地背景和商店栏上叠加字幕。
     if (m_gameState == GameState::Starting)
@@ -309,7 +314,7 @@ void GameWidget::paintEvent(QPaintEvent *event)
 
 void GameWidget::mouseMoveEvent(QMouseEvent *event)
 {
-    if (m_gameState != GameState::Playing) {
+    if (m_gameState != GameState::Playing || m_paused) {
         if (m_hoverRow != -1 || m_hoverCol != -1) {
             m_hoverRow = -1;
             m_hoverCol = -1;
@@ -376,6 +381,15 @@ void GameWidget::leaveEvent(QEvent *event)
 
 void GameWidget::mousePressEvent(QMouseEvent *event)
 {
+    setFocus(Qt::MouseFocusReason);
+
+    // 暂停中：左键点击任意位置继续，右键不处理。
+    if (m_gameState == GameState::Playing && m_paused) {
+        if (event->button() == Qt::LeftButton)
+            togglePause();
+        return;
+    }
+
     // 1. 等待界面：只响应开始按钮。
     if (m_gameState == GameState::Waiting) {
         if (event->button() == Qt::LeftButton
@@ -494,6 +508,20 @@ void GameWidget::mousePressEvent(QMouseEvent *event)
 
     update();
     QWidget::mousePressEvent(event);
+}
+
+void GameWidget::keyPressEvent(QKeyEvent *event)
+{
+    if (event->key() == Qt::Key_Space
+        || event->key() == Qt::Key_P) {
+        if (m_gameState == GameState::Playing) {
+            togglePause();
+            event->accept();
+            return;
+        }
+    }
+
+    QWidget::keyPressEvent(event);
 }
 
 bool GameWidget::cellAt(const QPointF &position, int &row, int &col) const
@@ -678,6 +706,9 @@ void GameWidget::onFrame()
     // 3. Won / Lost 状态冻结整个游戏。
     if (m_gameState != GameState::Playing)
         return;
+
+    if (m_paused)
+        return;//未暂停时才推进游戏
 
     bool changed = false;
 
@@ -1661,6 +1692,8 @@ void GameWidget::restartGame()
 
     m_frameClock.restart();
     update();
+
+    m_paused = false;
 }
 
 QRectF GameWidget::restartButtonRect() const
@@ -1800,5 +1833,79 @@ void GameWidget::drawResultOverlay(QPainter &painter)
                      Qt::AlignCenter,
                      QStringLiteral("再来一局"));
 
+    painter.restore();
+}
+
+void GameWidget::togglePause()
+{
+    if (m_gameState != GameState::Playing)
+        return;
+
+    m_paused = !m_paused;
+
+    setAnimationsPaused(m_paused);
+    m_frameClock.restart();
+    update();
+}
+
+void GameWidget::setAnimationsPaused(bool paused)
+{
+    // 天降和向日葵阳光共用 m_sunMovie。
+    if (m_sunMovie)
+        m_sunMovie->setPaused(paused);
+
+    // 每株植物有自己的 QMovie。
+    for (PlantState &plant : m_plants) {
+        if (plant.movie)
+            plant.movie->setPaused(paused);
+    }
+
+    // 每只僵尸有不同的行走/受击/啃食/死亡动画。
+    for (ZombieState &zombie : m_zombies) {
+        if (zombie.movie)
+            zombie.movie->setPaused(paused);
+    }
+}
+
+void GameWidget::drawPauseOverlay(QPainter &painter)
+{
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing, true);
+
+    // 1. 半透明遮罩，冻结画面仍然可见。
+    painter.fillRect(rect(), QColor(7, 23, 17, 145));
+
+    // 2. 居中提示面板。
+    const QRectF panel(310.0, 250.0, 340.0, 200.0);
+
+    painter.setPen(QPen(QColor(255, 224, 132, 150), 2.0));
+    painter.setBrush(QColor(22, 57, 43, 245));
+    painter.drawRoundedRect(panel, 22.0, 22.0);
+
+    QFont titleFont(QStringLiteral("Microsoft YaHei UI"));
+    titleFont.setPixelSize(30);
+    titleFont.setBold(true);
+
+    painter.setFont(titleFont);
+    painter.setPen(QColor(244, 252, 214));
+    painter.drawText(QRectF(panel.x() + 20.0,
+                            panel.y() + 38.0,
+                            panel.width() - 40.0,
+                            48.0),
+                     Qt::AlignCenter,
+                     QStringLiteral("游戏已暂停"));
+
+    QFont infoFont(QStringLiteral("Microsoft YaHei UI"));
+    infoFont.setPixelSize(15);
+    painter.setFont(infoFont);
+    painter.setPen(QColor(204, 229, 205));
+
+    painter.drawText(QRectF(panel.x() + 24.0,
+                            panel.y() + 106.0,
+                            panel.width() - 48.0,
+                            52.0),
+                     Qt::AlignCenter | Qt::TextWordWrap,
+                     QStringLiteral("按空格键或 P 继续\n"
+                                    "也可以左键点击任意位置"));
     painter.restore();
 }
